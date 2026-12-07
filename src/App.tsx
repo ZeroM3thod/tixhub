@@ -219,7 +219,7 @@ const ScratchCardCanvas = ({ card, onComplete, now }) => {
 
 export default function App() {
   // Authentication State
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [isLoggedIn, setIsLoggedIn] = useState(() => localStorage.getItem('tixhub_logged_in') === 'true');
   const [authMode, setAuthMode] = useState('login');
   const [showPass, setShowPass] = useState(false);
   const [issuedTicketToken, setIssuedTicketToken] = useState(null);
@@ -238,13 +238,20 @@ export default function App() {
   const [captchaInput, setCaptchaInput] = useState('');
 
   // Navigation State
-  const [activeTab, setActiveTab] = useState('hub');
-  const [subPage, setSubPage] = useState(null);
+  const [activeTab, setActiveTab] = useState(() => localStorage.getItem('tixhub_active_tab') || 'hub');
+  const [subPage, setSubPage] = useState(() => localStorage.getItem('tixhub_sub_page') || null);
   const [historyFilter, setHistoryFilter] = useState('all');
 
   // Toast Notifications
   const [toasts, setToasts] = useState([]);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  useEffect(() => {
+    localStorage.setItem('tixhub_logged_in', String(isLoggedIn));
+    localStorage.setItem('tixhub_active_tab', activeTab);
+    if (subPage) localStorage.setItem('tixhub_sub_page', subPage);
+    else localStorage.removeItem('tixhub_sub_page');
+  }, [isLoggedIn, activeTab, subPage]);
+
   const notify = (msg, type = 'success') => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev.slice(-2), { id, msg, type }]);
@@ -3268,6 +3275,9 @@ export default function App() {
                 onClick={() => {
                   setShowLogoutModal(false);
                   setIsLoggedIn(false);
+                  localStorage.removeItem('tixhub_logged_in');
+                  localStorage.removeItem('tixhub_active_tab');
+                  localStorage.removeItem('tixhub_sub_page');
                   notify('সফলভাবে লগ আউট হয়েছে');
                 }}
                 className="w-full text-xs"
