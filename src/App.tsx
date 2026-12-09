@@ -9,6 +9,14 @@ import {
 
 const pagePaths = { hub: '/', tickets: '/tickets', scratch: '/scratch', refer: '/refer', fund: '/fund' };
 const subPagePaths = { spin: '/spin', deposit: '/deposit', withdraw: '/withdraw', history: '/history', info: '/profile', wallet_bind: '/wallet', withdraw_pin: '/withdraw-pin', reset_pass: '/reset-password', refer_bonus: '/refer/bonus', daily_target: '/daily-target', support: '/support' };
+const authRequest = async (path: string, body?: unknown) => {
+  const response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+  const text = await response.text();
+  let data: { error?: string; user?: Record<string, unknown> };
+  try { data = JSON.parse(text); } catch { throw new Error(`সার্ভার সঠিক উত্তর দেয়নি (HTTP ${response.status})`); }
+  if (!response.ok) throw new Error(data.error || `অনুরোধ ব্যর্থ (HTTP ${response.status})`);
+  return data;
+};
 const routeState = (path: string) => ({
   activeTab: Object.keys(pagePaths).find((key) => pagePaths[key] === path) || Object.keys(subPagePaths).map((key) => [key, subPagePaths[key]]).find(([, url]) => url === path)?.[0] && 'hub' || 'hub',
   subPage: Object.keys(subPagePaths).find((key) => subPagePaths[key] === path) || null
@@ -257,7 +265,7 @@ export default function App() {
   }, [isLoggedIn, activeTab, subPage]);
 
   useEffect(() => {
-    fetch('/api/auth/me').then((res) => res.ok ? res.json() : null).then((data) => {
+    authRequest('/api/auth/me').then((data) => {
       if (data?.user) { setUserProfile((prev) => ({ ...prev, ...data.user })); setIsLoggedIn(true); }
       else if (!['/signin', '/signup'].includes(window.location.pathname)) { setAuthMode('login'); window.history.replaceState({}, '', '/signin'); }
     }).catch(() => { setAuthMode('login'); });
@@ -594,9 +602,7 @@ export default function App() {
     e.preventDefault();
     if (issuedTicketToken) return;
     try {
-      const response = await fetch('/api/auth/signin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: loginEmail.trim(), password: loginPass }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'লগইন ব্যর্থ হয়েছে');
+      const data = await authRequest('/api/auth/signin', { email: loginEmail.trim(), password: loginPass });
       setUserProfile((prev) => ({ ...prev, ...data.user }));
       completeAuthTransition(
         {
@@ -629,9 +635,7 @@ export default function App() {
     }
 
     try {
-      const response = await fetch('/api/auth/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: regName.trim(), email: regEmail.trim(), password: regPass, referCode: regReferCode.trim() || null }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'অ্যাকাউন্ট তৈরি ব্যর্থ হয়েছে');
+      const data = await authRequest('/api/auth/signup', { name: regName.trim(), email: regEmail.trim(), password: regPass, referCode: regReferCode.trim() || null });
       setUserProfile((prev) => ({ ...prev, ...data.user }));
       completeAuthTransition({ type: 'NEW MEMBER TOKEN', tokenNo: 'TIX-' + Math.floor(100000 + Math.random() * 900000), name: data.user.name, email: data.user.email, phone: '' }, `অ্যাকাউন্ট তৈরি হয়েছে! রেফার কোড: ${data.user.referCode}`);
     } catch (error) { notify((error as Error).message || 'সার্ভারে সংযোগ করা যায়নি', 'error'); }
