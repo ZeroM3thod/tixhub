@@ -10,7 +10,7 @@ interface Env { DB: D1Database }
 type PagesFunction<E> = (context: { request: Request; env: E }) => Response | Promise<Response>;
 
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
-const userQuery = 'SELECT id, name, email, refer_code AS referCode, role FROM users WHERE id = ?';
+const userQuery = 'SELECT id, name, email, refer_code AS referCode, role, withdraw_pin_hash IS NOT NULL AS hasWithdrawPin FROM users WHERE id = ?';
 const randomCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
 const hashPassword = async (password: string, salt = crypto.getRandomValues(new Uint8Array(16))) => {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
@@ -63,6 +63,21 @@ export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
     const id = crypto.randomUUID();
     await env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').bind(id, userId, Date.now() + 30 * 86400000).run();
     return new Response(JSON.stringify({ user }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Set-Cookie': `tixhub_session=${id}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000` } });
+  }
+  if (request.method === 'POST' && route === '/withdraw-pin') {
+    if (!sessionId) return json({ error: 'Unauthorized' }, 401);
+    const session = await env.DB.prepare('SELECT user_id FROM sessions WHERE id = ? AND expires_at > ?').bind(sessionId, Date.now()).first<{ user_id: string }>();
+    if (!session) return json({ error: 'Unauthorized' }, 401);
+    let body: { currentPin?: string; newPin?: string; confirmPin?: string };
+    try { body = await request.json(); } catch { return json({ error: 'Invalid request' }, 400); }
+    if (!/^\d{4,6}$/.test(body.newPin || '') || body.newPin !== body.confirmPin) return json({ error: 'নতুন পিন ৪-৬ সংখ্যা হতে হবে এবং দুটি পিন মিলতে হবে' }, 400);
+    const existing = await env.DB.prepare('SELECT withdraw_pin_hash, withdraw_pin_salt FROM users WHERE id = ?').bind(session.user_id).first<{ withdraw_pin_hash: string | null; withdraw_pin_salt: string | null }>();
+    if (existing?.withdraw_pin_hash) {
+      if (!body.currentPin || !existing.withdraw_pin_salt || (await hashPassword(body.currentPin, Uint8Array.from(atob(existing.withdraw_pin_salt), (c) => c.charCodeAt(0)))).hash !== existing.withdraw_pin_hash) return json({ error: 'বর্তমান পিনটি সঠিক নয়' }, 400);
+    }
+    const pin = await hashPassword(body.newPin);
+    await env.DB.prepare('UPDATE users SET withdraw_pin_hash = ?, withdraw_pin_salt = ? WHERE id = ?').bind(pin.hash, pin.salt, session.user_id).run();
+    return json({ ok: true });
   }
   if (request.method === 'POST' && route === '/signout') {
     if (sessionId) await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run();

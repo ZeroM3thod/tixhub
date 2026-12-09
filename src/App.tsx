@@ -474,7 +474,7 @@ export default function App() {
   ]);
 
   // ==================== USER ACCOUNT & PORTFOLIO DATA ====================
-  const [userProfile, setUserProfile] = useState({ id: '', name: '', phone: '', email: '', password: '', withdrawPin: '', referCode: '', role: 'user', status: 'Active' });
+  const [userProfile, setUserProfile] = useState({ id: '', name: '', phone: '', email: '', password: '', withdrawPin: '', hasWithdrawPin: false, referCode: '', role: 'user', status: 'Active' });
 
   const [balance, setBalance] = useState(0);
   const [totalDeposit, setTotalDeposit] = useState(0);
@@ -2177,40 +2177,26 @@ export default function App() {
 
         {subPage === 'withdraw_pin' && (
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              if (oldPinVal !== userProfile.withdrawPin) {
-                notify('রেজিস্ট্রেশনের সময় দেওয়া বর্তমান পিনটি সঠিক নয়', 'error');
-                return;
-              }
-              if (newPinVal.length < 4 || newPinVal !== confirmPinVal) {
+              if (newPinVal.length < 4 || newPinVal.length > 6 || newPinVal !== confirmPinVal) {
                 notify('নতুন পিন কমপক্ষে ৪ সংখ্যার দিন এবং দুটি ঘর মেলান', 'error');
                 return;
               }
-              setUserProfile((p) => ({ ...p, withdrawPin: newPinVal }));
-              setOldPinVal('');
-              setNewPinVal('');
-              setConfirmPinVal('');
-              notify('উইথড্র পিন সফলভাবে পরিবর্তন হয়েছে!');
-              setSubPage(null);
+              try {
+                await authRequest('/api/auth/withdraw-pin', { currentPin: oldPinVal, newPin: newPinVal, confirmPin: confirmPinVal });
+                setUserProfile((p) => ({ ...p, hasWithdrawPin: true }));
+                setOldPinVal(''); setNewPinVal(''); setConfirmPinVal('');
+                notify('উইথড্র পিন সফলভাবে সংরক্ষণ হয়েছে!');
+                setSubPage(null);
+              } catch (error) { notify((error as Error).message, 'error'); }
             }}
             className="bg-[#131C31] border border-slate-800 rounded-2xl p-4 space-y-3.5"
           >
-            <div className="bg-[#0B1120] border border-emerald-500/30 rounded-xl p-3 text-[11px] text-slate-300">
-              রেজিস্ট্রেশনের সময় সেট করা আপনার বর্তমান উইথড্র পিন দিয়ে নতুন পিন পরিবর্তন করুন।
-            </div>
-            <div>
-              <label className="text-xs text-slate-300 block mb-1">বর্তমান উইথড্র পিন</label>
-              <input
-                type="password"
-                required
-                maxLength={6}
-                value={oldPinVal}
-                onChange={(e) => setOldPinVal(e.target.value.replace(/\D/g, ''))}
-                placeholder="বর্তমান পিন দিন"
-                className="w-full bg-[#0B1120] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
-              />
-            </div>
+            {userProfile.hasWithdrawPin && <div>
+                <label className="text-xs text-slate-300 block mb-1">বর্তমান উইথড্র পিন</label>
+                <input type="password" required maxLength={6} value={oldPinVal} onChange={(e) => setOldPinVal(e.target.value.replace(/\D/g, ''))} placeholder="বর্তমান পিন দিন" className="w-full bg-[#0B1120] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white" />
+              </div>}
             <div>
               <label className="text-xs text-slate-300 block mb-1">নতুন উইথড্র পিন (৪-৬ সংখ্যা)</label>
               <input
@@ -2237,7 +2223,7 @@ export default function App() {
             </div>
             <TicketButton type="submit" variant="emerald" className="w-full text-sm">
               <KeyRound className="w-4 h-4" />
-              <span>উইথড্র পিন পরিবর্তন করুন</span>
+              <span>{userProfile.hasWithdrawPin ? 'উইথড্র পিন পরিবর্তন করুন' : 'উইথড্র পিন সেট করুন'}</span>
             </TicketButton>
           </form>
         )}
