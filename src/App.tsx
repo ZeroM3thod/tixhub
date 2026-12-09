@@ -7,6 +7,13 @@ import {
   Calendar, AlertCircle, Zap, Crown, RefreshCw, Shield, EyeOff, Layers
 } from 'lucide-react';
 
+const pagePaths = { hub: '/', tickets: '/tickets', scratch: '/scratch', refer: '/refer', fund: '/fund' };
+const subPagePaths = { spin: '/spin', deposit: '/deposit', withdraw: '/withdraw', history: '/history', info: '/profile', wallet_bind: '/wallet', withdraw_pin: '/withdraw-pin', reset_pass: '/reset-password', refer_bonus: '/refer/bonus', daily_target: '/daily-target', support: '/support' };
+const routeState = (path: string) => ({
+  activeTab: Object.keys(pagePaths).find((key) => pagePaths[key] === path) || Object.keys(subPagePaths).map((key) => [key, subPagePaths[key]]).find(([, url]) => url === path)?.[0] && 'hub' || 'hub',
+  subPage: Object.keys(subPagePaths).find((key) => subPagePaths[key] === path) || null
+});
+
 // Custom Luxury TixHub Brand Emblem Logo
 const TixHubLogo = ({ size = 'md' }) => {
   const dims = size === 'lg' ? 'w-12 h-12' : size === 'sm' ? 'w-8 h-8' : 'w-10 h-10';
@@ -219,8 +226,8 @@ const ScratchCardCanvas = ({ card, onComplete, now }) => {
 
 export default function App() {
   // Authentication State
-  const [isLoggedIn, setIsLoggedIn] = useState(() => localStorage.getItem('tixhub_logged_in') === 'true');
-  const [authMode, setAuthMode] = useState('login');
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [authMode, setAuthMode] = useState(() => window.location.pathname === '/signup' ? 'register' : 'login');
   const [showPass, setShowPass] = useState(false);
   const [issuedTicketToken, setIssuedTicketToken] = useState(null);
 
@@ -228,29 +235,55 @@ export default function App() {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [regName, setRegName] = useState('');
-  const [regPhone, setRegPhone] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPass, setRegPass] = useState('');
   const [regConfirmPass, setRegConfirmPass] = useState('');
-  const [regPin, setRegPin] = useState('');
   const [regReferCode, setRegReferCode] = useState('');
   const [captchaCode, setCaptchaCode] = useState('');
   const [captchaInput, setCaptchaInput] = useState('');
 
   // Navigation State
-  const [activeTab, setActiveTab] = useState(() => localStorage.getItem('tixhub_active_tab') || 'hub');
-  const [subPage, setSubPage] = useState(() => localStorage.getItem('tixhub_sub_page') || null);
+  const [activeTab, setActiveTab] = useState(() => routeState(window.location.pathname).activeTab);
+  const [subPage, setSubPage] = useState(() => routeState(window.location.pathname).subPage);
   const [historyFilter, setHistoryFilter] = useState('all');
 
   // Toast Notifications
   const [toasts, setToasts] = useState([]);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   useEffect(() => {
-    localStorage.setItem('tixhub_logged_in', String(isLoggedIn));
     localStorage.setItem('tixhub_active_tab', activeTab);
     if (subPage) localStorage.setItem('tixhub_sub_page', subPage);
     else localStorage.removeItem('tixhub_sub_page');
   }, [isLoggedIn, activeTab, subPage]);
+
+  useEffect(() => {
+    fetch('/api/auth/me').then((res) => res.ok ? res.json() : null).then((data) => {
+      if (data?.user) { setUserProfile((prev) => ({ ...prev, ...data.user })); setIsLoggedIn(true); }
+      else if (!['/signin', '/signup'].includes(window.location.pathname)) { setAuthMode('login'); window.history.replaceState({}, '', '/signin'); }
+    }).catch(() => { setAuthMode('login'); });
+  }, []);
+
+  useEffect(() => {
+    const path = !isLoggedIn ? (authMode === 'register' ? '/signup' : '/signin') : subPage ? subPagePaths[subPage] : pagePaths[activeTab];
+    if (path && window.location.pathname !== path) window.history.pushState({}, '', path);
+  }, [isLoggedIn, authMode, activeTab, subPage]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const path = window.location.pathname;
+      if (path === '/signin' || path === '/signup') {
+        if (path !== '/signin' && path !== '/signup') setIsLoggedIn(false);
+        setAuthMode(path === '/signup' ? 'register' : 'login');
+      } else {
+        const route = routeState(path);
+        setIsLoggedIn(true);
+        setActiveTab(route.activeTab);
+        setSubPage(route.subPage);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const notify = (msg, type = 'success') => {
     const id = Date.now() + Math.random();
@@ -433,80 +466,33 @@ export default function App() {
   ]);
 
   // ==================== USER ACCOUNT & PORTFOLIO DATA ====================
-  const [userProfile, setUserProfile] = useState({
-    id: 'USR-1001',
-    name: 'আরিফুর রহমান',
-    phone: '01712-984510',
-    email: 'demo@gmail.com',
-    password: 'demo123',
-    withdrawPin: '1234',
-    referCode: 'TIX789',
-    status: 'Active'
-  });
+  const [userProfile, setUserProfile] = useState({ id: '', name: '', phone: '', email: '', password: '', withdrawPin: '', referCode: '', role: 'user', status: 'Active' });
 
-  const [balance, setBalance] = useState(2500);
-  const [totalDeposit, setTotalDeposit] = useState(3500);
-  const [totalWithdraw, setTotalWithdraw] = useState(800);
-  const [totalScratchEarned, setTotalScratchEarned] = useState(180);
-  const [totalSpinEarned, setTotalSpinEarned] = useState(35);
-  const [spinsAvailable, setSpinsAvailable] = useState(4);
+  const [balance, setBalance] = useState(0);
+  const [totalDeposit, setTotalDeposit] = useState(0);
+  const [totalWithdraw, setTotalWithdraw] = useState(0);
+  const [totalScratchEarned, setTotalScratchEarned] = useState(0);
+  const [totalSpinEarned, setTotalSpinEarned] = useState(0);
+  const [spinsAvailable, setSpinsAvailable] = useState(0);
 
   const [boundWallet, setBoundWallet] = useState(null);
 
-  const [ownedCards, setOwnedCards] = useState([
-    { id: 'card-101', pkgId: 'pkg-1', name: 'Metro Tix', price: 500, dailyReward: 25, totalEarned: 50, scratchCount: 2, nextAvailableAt: null },
-    { id: 'card-102', pkgId: 'pkg-2', name: 'Express Tix', price: 1000, dailyReward: 50, totalEarned: 100, scratchCount: 2, nextAvailableAt: Date.now() + 18 * 3600 * 1000 }
-  ]);
+  const [ownedCards, setOwnedCards] = useState([]);
 
   const [selectedReferLevel, setSelectedReferLevel] = useState(1);
   const [referralLevelsData] = useState({
-    1: {
-      rate: '5%',
-      total: 18,
-      active: 14,
-      commission: 1450,
-      members: [
-        { name: 'সাকিব আল হাসান', phone: '01711-***120', status: 'Active', earned: 250, spinsEarned: 1, time: 'আজ, ১২:৩০ PM' },
-        { name: 'নুসরাত জাহান', phone: '01819-***442', status: 'Active', earned: 180, spinsEarned: 1, time: 'গতকাল' }
-      ]
-    },
-    2: {
-      rate: '3%',
-      total: 12,
-      active: 8,
-      commission: 540,
-      members: [
-        { name: 'ফারহানা আক্তার', phone: '01511-***908', status: 'Active', earned: 120, spinsEarned: 1, time: '৩ দিন আগে' }
-      ]
-    },
-    3: {
-      rate: '1%',
-      total: 9,
-      active: 5,
-      commission: 210,
-      members: [
-        { name: 'রাকিবুল ইসলাম', phone: '01733-***554', status: 'Active', earned: 90, spinsEarned: 1, time: '৪ দিন আগে' },
-        { name: 'সুমাইয়া আক্তার', phone: '01822-***771', status: 'Active', earned: 60, spinsEarned: 1, time: '৫ দিন আগে' }
-      ]
-    }
+    1: { rate: '5%', total: 0, active: 0, commission: 0, members: [] },
+    2: { rate: '3%', total: 0, active: 0, commission: 0, members: [] },
+    3: { rate: '1%', total: 0, active: 0, commission: 0, members: [] }
   });
 
-  const [dailyActiveLvl1Count] = useState(10);
+  const [dailyActiveLvl1Count] = useState(0);
   const [claimedReferMilestones, setClaimedReferMilestones] = useState([]);
   const [claimedDailyTargets, setClaimedDailyTargets] = useState([]);
 
-  const [spinHistory, setSpinHistory] = useState([
-    { id: 'sh-1', label: 'Lvl 1-3 Ticket Refer Spin', amount: 25, time: 'আজ, ০২:১৫ PM' },
-    { id: 'sh-2', label: 'Welcome Spin', amount: 10, time: 'গতকাল, ০৮:১০ PM' }
-  ]);
+  const [spinHistory, setSpinHistory] = useState([]);
 
-  const [historyList, setHistoryList] = useState([
-    { id: 'h-1', type: 'deposit', title: 'bKash ডিপোজিট সফল', amount: 3500, isPlus: true, time: 'গতকাল, ০৯:০০ AM' },
-    { id: 'h-2', type: 'ticket', title: 'Express Tix টিকিট ক্রয়', amount: 1000, isPlus: false, time: 'গতকাল, ০৯:০৫ AM' },
-    { id: 'h-3', type: 'scratch', title: 'Express Tix স্ক্র্যাচ আয়', amount: 50, isPlus: true, time: 'আজ, ০৯:১০ AM' },
-    { id: 'h-4', type: 'withdraw', title: 'bKash উইথড্র সফল', amount: 800, isPlus: false, time: 'আজ, ১১:২০ AM' },
-    { id: 'h-5', type: 'bonus', title: 'Lvl-2 টিম টিকিট কমিশন (৩%) + ১ স্পিন', amount: 120, isPlus: true, time: 'আজ, ০১:৪৫ PM' }
-  ]);
+  const [historyList, setHistoryList] = useState([]);
 
   // ==================== HUB SLIDING BANNERS ====================
   const [bannerIndex, setBannerIndex] = useState(0);
@@ -604,43 +590,36 @@ export default function App() {
     }, 1550);
   };
 
-  const handleLoginSubmit = (e) => {
+  const handleLoginSubmit = async (e) => {
     e.preventDefault();
     if (issuedTicketToken) return;
-    if (
-      (loginEmail.trim().toLowerCase() === userProfile.email.toLowerCase() && loginPass === userProfile.password) ||
-      (loginEmail.trim().toLowerCase() === 'demo@gmail.com' && loginPass === 'demo123')
-    ) {
-      const matchedName = loginEmail.trim().toLowerCase() === userProfile.email.toLowerCase() ? userProfile.name : 'আরিফুর রহমান';
-      const matchedPhone = loginEmail.trim().toLowerCase() === userProfile.email.toLowerCase() ? userProfile.phone : '01712-984510';
+    try {
+      const response = await fetch('/api/auth/signin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: loginEmail.trim(), password: loginPass }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'লগইন ব্যর্থ হয়েছে');
+      setUserProfile((prev) => ({ ...prev, ...data.user }));
       completeAuthTransition(
         {
           type: 'LOGIN PASS',
           tokenNo: 'TIX-' + Math.floor(100000 + Math.random() * 900000),
-          name: matchedName,
-          email: loginEmail.trim(),
-          phone: matchedPhone
+          name: data.user.name,
+          email: data.user.email,
+          phone: data.user.phone || ''
         },
         'টিকিট ভেরিফাই হয়ে লগইন সম্পন্ন হয়েছে!'
       );
-    } else {
-      notify('জিমেইল বা পাসওয়ার্ড সঠিক নয়', 'error');
-    }
+    } catch (error) { notify((error as Error).message || 'সার্ভারে সংযোগ করা যায়নি', 'error'); }
   };
 
-  const handleRegisterSubmit = (e) => {
+  const handleRegisterSubmit = async (e) => {
     e.preventDefault();
     if (issuedTicketToken) return;
-    if (!regName.trim() || !regPhone.trim() || !regEmail.trim() || !regPass || !regPin) {
+    if (!regName.trim() || !regEmail.trim() || !regPass) {
       notify('সবগুলো প্রয়োজনীয় ঘর পূরণ করুন', 'error');
       return;
     }
     if (regPass !== regConfirmPass) {
       notify('পাসওয়ার্ড এবং কনফার্ম পাসওয়ার্ড মেলেনি', 'error');
-      return;
-    }
-    if (regPin.length < 4) {
-      notify('উইথড্র পিন কমপক্ষে ৪ সংখ্যার দিন', 'error');
       return;
     }
     if (captchaInput.trim().toUpperCase() !== captchaCode) {
@@ -649,29 +628,13 @@ export default function App() {
       return;
     }
 
-    const cleanName = regName.trim();
-    const cleanPhone = regPhone.trim();
-    const cleanEmail = regEmail.trim();
-
-    setUserProfile((prev) => ({
-      ...prev,
-      name: cleanName,
-      phone: cleanPhone,
-      email: cleanEmail,
-      password: regPass,
-      withdrawPin: regPin
-    }));
-
-    completeAuthTransition(
-      {
-        type: 'NEW MEMBER TOKEN',
-        tokenNo: 'TIX-' + Math.floor(100000 + Math.random() * 900000),
-        name: cleanName,
-        email: cleanEmail,
-        phone: cleanPhone
-      },
-      'টিকিট টোকেন ইস্যু হয়েছে ও অ্যাকাউন্ট লগইন সম্পন্ন!'
-    );
+    try {
+      const response = await fetch('/api/auth/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: regName.trim(), email: regEmail.trim(), password: regPass, referCode: regReferCode.trim() || null }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'অ্যাকাউন্ট তৈরি ব্যর্থ হয়েছে');
+      setUserProfile((prev) => ({ ...prev, ...data.user }));
+      completeAuthTransition({ type: 'NEW MEMBER TOKEN', tokenNo: 'TIX-' + Math.floor(100000 + Math.random() * 900000), name: data.user.name, email: data.user.email, phone: '' }, `অ্যাকাউন্ট তৈরি হয়েছে! রেফার কোড: ${data.user.referCode}`);
+    } catch (error) { notify((error as Error).message || 'সার্ভারে সংযোগ করা যায়নি', 'error'); }
   };
 
   const handleBuyTicket = (pkg) => {
@@ -1126,28 +1089,7 @@ export default function App() {
                     />
                   </div>
 
-                  {/* Ticket Field 02: Mobile Number */}
-                  <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#17233E] via-[#131C31] to-[#17233E] border border-amber-500/30 p-2.5 shadow-md">
-                    <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
-                    <span className="absolute -right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
-                        <Ticket className="w-3.5 h-3.5 text-amber-400" />
-                        <span>মোবাইল নম্বর</span>
-                      </label>
-                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #02</span>
-                    </div>
-                    <input
-                      type="tel"
-                      required
-                      value={regPhone}
-                      onChange={(e) => setRegPhone(e.target.value)}
-                      placeholder="01XXXXXXXXX"
-                      className="w-full bg-[#090F1D] border border-dashed border-amber-500/25 focus:border-amber-400 rounded-xl px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none"
-                    />
-                  </div>
-
-                  {/* Ticket Field 03: Email */}
+                  {/* Ticket Field 02: Email */}
                   <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#17233E] via-[#131C31] to-[#17233E] border border-amber-500/30 p-2.5 shadow-md">
                     <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
                     <span className="absolute -right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
@@ -1156,7 +1098,7 @@ export default function App() {
                         <Ticket className="w-3.5 h-3.5 text-amber-400" />
                         <span>ইমেইল</span>
                       </label>
-                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #03</span>
+                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #02</span>
                     </div>
                     <input
                       type="email"
@@ -1168,7 +1110,7 @@ export default function App() {
                     />
                   </div>
 
-                  {/* Ticket Field 04: Password */}
+                  {/* Ticket Field 03: Password */}
                   <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#17233E] via-[#131C31] to-[#17233E] border border-amber-500/30 p-2.5 shadow-md">
                     <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
                     <span className="absolute -right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
@@ -1177,7 +1119,7 @@ export default function App() {
                         <Ticket className="w-3.5 h-3.5 text-amber-400" />
                         <span>পাসওয়ার্ড</span>
                       </label>
-                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #04</span>
+                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #03</span>
                     </div>
                     <input
                       type="password"
@@ -1189,7 +1131,7 @@ export default function App() {
                     />
                   </div>
 
-                  {/* Ticket Field 05: Confirm Password */}
+                  {/* Ticket Field 04: Confirm Password */}
                   <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#17233E] via-[#131C31] to-[#17233E] border border-amber-500/30 p-2.5 shadow-md">
                     <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
                     <span className="absolute -right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
@@ -1198,7 +1140,7 @@ export default function App() {
                         <Ticket className="w-3.5 h-3.5 text-amber-400" />
                         <span>কনফার্ম পাসওয়ার্ড</span>
                       </label>
-                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #05</span>
+                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #04</span>
                     </div>
                     <input
                       type="password"
@@ -1210,29 +1152,7 @@ export default function App() {
                     />
                   </div>
 
-                  {/* Ticket Field 06: Withdraw PIN */}
-                  <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#17233E] via-[#131C31] to-[#17233E] border border-amber-500/30 p-2.5 shadow-md">
-                    <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
-                    <span className="absolute -right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
-                        <Ticket className="w-3.5 h-3.5 text-amber-400" />
-                        <span>উইথড্র পিন (৪-৬ সংখ্যা)</span>
-                      </label>
-                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #06</span>
-                    </div>
-                    <input
-                      type="password"
-                      maxLength={6}
-                      required
-                      value={regPin}
-                      onChange={(e) => setRegPin(e.target.value.replace(/\D/g, ''))}
-                      placeholder="যেমন: 1234"
-                      className="w-full bg-[#090F1D] border border-dashed border-amber-500/25 focus:border-amber-400 rounded-xl px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none"
-                    />
-                  </div>
-
-                  {/* Ticket Field 07: Refer Code */}
+                  {/* Ticket Field 05: Refer Code */}
                   <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#17233E] via-[#131C31] to-[#17233E] border border-amber-500/30 p-2.5 shadow-md">
                     <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
                     <span className="absolute -right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#0E1628] border border-amber-500/30 z-10" />
@@ -1241,7 +1161,7 @@ export default function App() {
                         <Ticket className="w-3.5 h-3.5 text-amber-400" />
                         <span>রেফার কোড (ঐচ্ছিক)</span>
                       </label>
-                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #07</span>
+                      <span className="text-[9px] font-mono font-bold text-amber-400/70">PASS #05</span>
                     </div>
                     <input
                       type="text"
@@ -3275,7 +3195,7 @@ export default function App() {
                 onClick={() => {
                   setShowLogoutModal(false);
                   setIsLoggedIn(false);
-                  localStorage.removeItem('tixhub_logged_in');
+                  fetch('/api/auth/signout', { method: 'POST' });
                   localStorage.removeItem('tixhub_active_tab');
                   localStorage.removeItem('tixhub_sub_page');
                   notify('সফলভাবে লগ আউট হয়েছে');

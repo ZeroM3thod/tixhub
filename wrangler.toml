@@ -1,0 +1,9 @@
+name = "tixhub"
+compatibility_date = "2026-12-09"
+pages_build_output_dir = "./dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tixhub-db"
+database_id = "72676ce6-a43b-4d30-a266-2c9d6457f86d"
+migrations_dir = "migrations"
