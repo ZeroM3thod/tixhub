@@ -266,7 +266,10 @@ export default function App() {
 
   useEffect(() => {
     authRequest('/api/auth/me').then((data) => {
-      if (data?.user) { setUserProfile((prev) => ({ ...prev, ...data.user })); setIsLoggedIn(true); }
+      if (data?.user) {
+        setUserProfile((prev) => ({ ...prev, ...data.user })); setIsLoggedIn(true);
+        authRequest('/api/auth/wallets').then((walletData) => { setBoundWallets(walletData.wallets); setBoundWallet(walletData.wallets[0] || null); }).catch(() => {});
+      }
       else if (!['/signin', '/signup'].includes(window.location.pathname)) { setAuthMode('login'); window.history.replaceState({}, '', '/signin'); }
     }).catch(() => { setAuthMode('login'); });
   }, []);
@@ -484,6 +487,7 @@ export default function App() {
   const [spinsAvailable, setSpinsAvailable] = useState(0);
 
   const [boundWallet, setBoundWallet] = useState(null);
+  const [boundWallets, setBoundWallets] = useState([]);
 
   const [ownedCards, setOwnedCards] = useState([]);
 
@@ -2104,19 +2108,19 @@ export default function App() {
 
         {subPage === 'wallet_bind' && (
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               if (bindNumber.length < 11) {
                 notify('সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন', 'error');
                 return;
               }
-              if (bindPinCheck !== userProfile.withdrawPin) {
-                notify('উইথড্র পিন সঠিক নয়', 'error');
-                return;
-              }
-              setBoundWallet({ method: bindMethod, number: bindNumber });
-              notify(`${bindMethod} ওয়ালেট সফলভাবে বাইন্ড হয়েছে!`);
-              setSubPage(null);
+              try {
+                const data = await authRequest('/api/auth/wallets', { method: bindMethod, number: bindNumber, pin: bindPinCheck });
+                setBoundWallets(data.wallets); setBoundWallet(data.wallets[0] || null);
+                setBindNumber(''); setBindPinCheck('');
+                notify(`${bindMethod} ওয়ালেট সফলভাবে বাইন্ড হয়েছে!`);
+                setSubPage(null);
+              } catch (error) { notify((error as Error).message, 'error'); }
             }}
             className="bg-[#131C31] border border-slate-800 rounded-2xl p-4 space-y-3.5"
           >

@@ -79,6 +79,34 @@ export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
     await env.DB.prepare('UPDATE users SET withdraw_pin_hash = ?, withdraw_pin_salt = ? WHERE id = ?').bind(pin.hash, pin.salt, session.user_id).run();
     return json({ ok: true });
   }
+  if (route === '/wallets' && request.method === 'GET') {
+    if (!sessionId) return json({ error: 'Unauthorized' }, 401);
+    const session = await env.DB.prepare('SELECT user_id FROM sessions WHERE id = ? AND expires_at > ?').bind(sessionId, Date.now()).first<{ user_id: string }>();
+    if (!session) return json({ error: 'Unauthorized' }, 401);
+    const wallets = await env.DB.prepare('SELECT id, method, number FROM wallets WHERE user_id = ? ORDER BY created_at').bind(session.user_id).all();
+    return json({ wallets: wallets.results });
+  }
+  if (route === '/wallets' && request.method === 'POST') {
+    if (!sessionId) return json({ error: 'Unauthorized' }, 401);
+    const session = await env.DB.prepare('SELECT user_id FROM sessions WHERE id = ? AND expires_at > ?').bind(sessionId, Date.now()).first<{ user_id: string }>();
+    if (!session) return json({ error: 'Unauthorized' }, 401);
+    let body: { method?: string; number?: string; pin?: string };
+    try { body = await request.json(); } catch { return json({ error: 'Invalid request' }, 400); }
+    if (!['bKash', 'Nagad'].includes(body.method || '') || !/^01\d{9}$/.test(body.number || '') || !/^\d{4,6}$/.test(body.pin || '')) return json({ error: 'Valid wallet, 11-digit number, and withdrawal PIN required' }, 400);
+    const user = await env.DB.prepare('SELECT withdraw_pin_hash, withdraw_pin_salt FROM users WHERE id = ?').bind(session.user_id).first<{ withdraw_pin_hash: string | null; withdraw_pin_salt: string | null }>();
+    if (!user?.withdraw_pin_hash || !user.withdraw_pin_salt) return json({ error: 'আগে উইথড্র পিন সেট করুন' }, 400);
+    const pin = await hashPassword(body.pin, Uint8Array.from(atob(user.withdraw_pin_salt), (c) => c.charCodeAt(0)));
+    if (pin.hash !== user.withdraw_pin_hash) return json({ error: 'উইথড্র পিন সঠিক নয়' }, 400);
+    const count = await env.DB.prepare('SELECT COUNT(*) AS count FROM wallets WHERE user_id = ?').bind(session.user_id).first<{ count: number }>();
+    const sameMethod = await env.DB.prepare('SELECT id FROM wallets WHERE user_id = ? AND method = ?').bind(session.user_id, body.method).first();
+    if (!sameMethod && (count?.count || 0) >= 2) return json({ error: 'সর্বোচ্চ ২টি ওয়ালেট যুক্ত করা যাবে' }, 409);
+    try {
+      await env.DB.prepare('INSERT INTO wallets (id, user_id, method, number, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, method) DO UPDATE SET number = excluded.number')
+        .bind(crypto.randomUUID(), session.user_id, body.method, body.number, Date.now()).run();
+    } catch { return json({ error: 'এই নম্বরটি ইতিমধ্যে যুক্ত আছে' }, 409); }
+    const wallets = await env.DB.prepare('SELECT id, method, number FROM wallets WHERE user_id = ? ORDER BY created_at').bind(session.user_id).all();
+    return json({ wallets: wallets.results });
+  }
   if (request.method === 'POST' && route === '/signout') {
     if (sessionId) await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run();
     return new Response('{}', { headers: { 'Content-Type': 'application/json', 'Set-Cookie': 'tixhub_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0' } });
