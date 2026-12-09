@@ -2091,8 +2091,8 @@ export default function App() {
                 <span className="font-bold text-white">{userProfile.name}</span>
               </div>
               <div className="flex justify-between border-b border-slate-800 pb-2">
-                <span className="text-slate-400">ফোন নম্বর:</span>
-                <span className="font-bold text-white">{userProfile.phone}</span>
+                <span className="text-slate-400">রেফার কোড:</span>
+                <span className="font-mono font-bold tracking-widest text-white">{userProfile.referCode}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">জিমেইল:</span>
