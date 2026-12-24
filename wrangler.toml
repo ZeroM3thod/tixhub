@@ -1,0 +1,23 @@
+name = "tixhub"
+compatibility_date = "2026-12-09"
+pages_build_output_dir = "./dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tixhub-db"
+database_id = "72676ce6-a43b-4d30-a266-2c9d6457f86d"
+migrations_dir = "migrations"
+
+[vars]
+# Payment gateway (same merchant account as the cPanel deposit server)
+PAYMENT_API_BASE_URL = "https://xsapi.aeeapi.com"
+PAYMENT_MERCHANT_NO = "U261223211840861027"
+PAYMENT_SIGN_TYPE = "MD5"
+PAYMENT_SIGNING_KEY = "697a5bce78e8413c8926f80260338137"
+# Where the gateway sends pay-in callbacks (this main website)
+PAYMENT_CALLBACK_BASE_URL = "https://tixhub.win"
+# Where the deposit buttons redirect (cPanel deposit server)
+DEPOSIT_SITE_URL = "https://deposit.tixhub.win"
+# Optional: if the gateway only accepts the cPanel static IP, uncomment to
+# route gateway calls through the deposit server instead of calling it directly:
+# PAYMENT_PROXY_BASE_URL = "https://deposit.tixhub.win"
