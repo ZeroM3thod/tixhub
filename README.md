@@ -1,75 +1,27 @@
-# React + TypeScript + Vite
+# TixHub — Main Website
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React (Vite + Tailwind) mobile-first app deployed on **Cloudflare Pages** with
+**D1** as the database and **Pages Functions** for the API.
 
-Currently, two official plugins are available:
+* Auth, wallets, withdraw, tickets, spin, scratch, refer — unchanged.
+* **Deposit (auto)**: `/deposit` page → backend forwards the request as signed
+  JSON to the cPanel deposit server (`deposit.tixhub.win`), which talks to the
+  payment gateway (static IP whitelisting). Verified payments come back as a
+  signed callback to `/api/callbacks/deposit` and the balance is credited
+  exactly once. See `README-DEPLOY.md` for the deployment details.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Develop
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```bash
+npm install
+npm run dev          # local dev server
+npm run build        # production build to dist/
+npx wrangler pages deploy dist   # deploy to Cloudflare Pages
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+## Variables (wrangler.toml [vars] or Pages environment variables)
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
-```
+| Variable | Meaning |
+| --- | --- |
+| `DEPOSIT_SERVER_URL` | Base URL of the cPanel deposit server |
+| `DEPOSIT_API_SECRET` | Shared HMAC secret (same value on both servers) |

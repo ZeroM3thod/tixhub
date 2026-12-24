@@ -1,4 +1,6 @@
--- Gateway deposits + balance + login bridge for the payment gateway system
+-- Gateway deposits + balance for the payment gateway system
+-- (deposits are executed by the cPanel deposit server; the main website
+--  records them here and credits the user balance from its callbacks)
 ALTER TABLE users ADD COLUMN balance REAL NOT NULL DEFAULT 0;
 
 CREATE TABLE deposits (
@@ -16,20 +18,11 @@ CREATE TABLE deposits (
 CREATE INDEX deposits_user_id ON deposits(user_id);
 
 -- One row per credited deposit: the PRIMARY KEY guarantees a deposit can
--- never be credited twice, even if the gateway callback and a manual
--- refresh arrive at the same time.
+-- never be credited twice, even if the cPanel callback and a status poll
+-- arrive at the same time.
 CREATE TABLE deposit_credits (
   morderno TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
   amount REAL NOT NULL,
   created_at INTEGER NOT NULL
 );
-
--- One-time login tokens used to bridge tixhub.win -> deposit.tixhub.win
-CREATE TABLE bridge_tokens (
-  token TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL,
-  used_at INTEGER
-);
-CREATE INDEX bridge_tokens_expiry ON bridge_tokens(expires_at);

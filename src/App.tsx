@@ -8,10 +8,11 @@ import {
 } from 'lucide-react';
 
 const pagePaths = { hub: '/', tickets: '/tickets', scratch: '/scratch', refer: '/refer', fund: '/fund' };
-// pay_deposit = new gateway deposit page at /deposit (same flow as deposit.tixhub.win).
-// The old manual fund deposit form keeps its own page at /fund-deposit —
-// every existing deposit button still opens it (profile page stays untouched).
-const subPagePaths = { spin: '/spin', pay_deposit: '/deposit', deposit: '/fund-deposit', withdraw: '/withdraw', history: '/history', info: '/profile', wallet_bind: '/wallet', withdraw_pin: '/withdraw-pin', reset_pass: '/reset-password', refer_bonus: '/refer/bonus', daily_target: '/daily-target', support: '/support' };
+// pay_deposit = the auto gateway deposit page at /deposit. The user picks
+// bKash/Nagad + amount, the backend forwards the request as signed JSON to the
+// cPanel deposit server (deposit.tixhub.win), the gateway callback comes back
+// through that server and the balance is credited automatically.
+const subPagePaths = { spin: '/spin', pay_deposit: '/deposit', withdraw: '/withdraw', history: '/history', info: '/profile', wallet_bind: '/wallet', withdraw_pin: '/withdraw-pin', reset_pass: '/reset-password', refer_bonus: '/refer/bonus', daily_target: '/daily-target', support: '/support' };
 const authRequest = async (path: string, body?: unknown) => {
   const response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const text = await response.text();
@@ -490,7 +491,6 @@ export default function App() {
   const [userProfile, setUserProfile] = useState({ id: '', name: '', phone: '', email: '', password: '', withdrawPin: '', hasWithdrawPin: false, referCode: '', role: 'user', status: 'Active' });
 
   const [balance, setBalance] = useState(0);
-  const [totalDeposit, setTotalDeposit] = useState(0);
   const [totalWithdraw, setTotalWithdraw] = useState(0);
   const [totalScratchEarned, setTotalScratchEarned] = useState(0);
   const [totalSpinEarned, setTotalSpinEarned] = useState(0);
@@ -768,13 +768,8 @@ export default function App() {
     }, 4100);
   };
 
-  const [depAmount, setDepAmount] = useState('1000');
-  const [depMethod, setDepMethod] = useState('bKash');
-  const [depTrxId, setDepTrxId] = useState('');
-  const [depSender, setDepSender] = useState('');
-
-  // ==================== GATEWAY DEPOSIT (/deposit) & BRIDGE STATE ====================
-  // Same flow as the cPanel deposit server (deposit.tixhub.win): bKash/Nagad -> amount -> payment.
+  // ==================== GATEWAY DEPOSIT (/deposit) STATE ====================
+  // bKash/Nagad -> amount -> payment -> verified (balance credited automatically).
   const [payMethod, setPayMethod] = useState('bKash');
   const [payAmount, setPayAmount] = useState('1000');
   const [payOrder, setPayOrder] = useState(null);
@@ -782,8 +777,10 @@ export default function App() {
   const [payError, setPayError] = useState('');
   const [payBusy, setPayBusy] = useState(false);
   const [payHistory, setPayHistory] = useState([]);
+  // মোট ডিপোজিট (profile stat) — derived from the server deposit history so
+  // every verified gateway deposit counts automatically.
+  const totalDeposit = payHistory.reduce((sum, d) => sum + (d.status === 'success' ? (Number(d.amount) || 0) : 0), 0);
   const [serverBalance, setServerBalance] = useState(null);
-  const [bridgeLoading, setBridgeLoading] = useState(false);
   const payPollRef = useRef(null);
 
   // 15-minute time limit: a pending deposit request auto-cancels after 15 minutes.
@@ -797,24 +794,6 @@ export default function App() {
     return Number.isFinite(ts) && ts > 0 ? ts + PAY_TIMEOUT_MS : Date.now() + PAY_TIMEOUT_MS;
   };
   const [payCountdown, setPayCountdown] = useState(null);
-
-  const handleUserDepositSubmit = (e) => {
-    e.preventDefault();
-    const amt = Number(depAmount);
-    if (!amt || amt < 100 || !depTrxId.trim()) {
-      notify('সঠিক পরিমাণ ও ট্রানজেকশন আইডি দিন', 'error');
-      return;
-    }
-    setBalance((b) => b + amt);
-    setTotalDeposit((td) => td + amt);
-    setHistoryList((prev) => [
-      { id: 'h-' + Date.now(), type: 'deposit', title: `${depMethod} ডিপোজিট সফল (${depTrxId.trim().toUpperCase()})`, amount: amt, isPlus: true, time: 'এইমাত্র' },
-      ...prev
-    ]);
-    setDepTrxId('');
-    notify(`+৳${amt} ডিপোজিট সফল হয়েছে!`);
-    setSubPage(null);
-  };
 
   // ==================== GATEWAY DEPOSIT HANDLERS ====================
   // Sync the real (server/D1) balance + recent gateway deposits.
@@ -841,7 +820,7 @@ export default function App() {
 
   const pollPayStatus = (morderno) => {
     stopPayPolling();
-    payPollRef.current = setInterval(async () => {
+    const check = async () => {
       try {
         const res = await fetch(`/api/pay/transactions/${morderno}/refresh`, { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
         const data = await safeJson(res);
@@ -851,7 +830,7 @@ export default function App() {
           setPayPhase('success');
           if (typeof data.balance === 'number') { setServerBalance(data.balance); setBalance(Number(data.balance) || 0); }
           syncServerBalance();
-          notify('ডিপোজিট সফল! ব্যালেন্স যোগ হয়েছে।');
+          notify('পেমেন্ট ভেরিফাইড হয়েছে! ব্যালেন্স যোগ হয়েছে।');
         } else if (data.ok && Number(data.status) === 2) {
           stopPayPolling();
           localStorage.removeItem('tixhub_pay_order');
@@ -859,11 +838,16 @@ export default function App() {
           setPayError(data.error || 'পেমেন্ট ব্যর্থ হয়েছে');
         }
       } catch { /* keep polling */ }
-    }, 4000);
+    };
+    // First check immediately (covers the redirect back from the payment page),
+    // then keep polling every 4 seconds until the deposit is verified.
+    check();
+    payPollRef.current = setInterval(check, 4000);
   };
 
   // Entering /deposit: refresh balance, and resume a pending payment started
-  // before the gateway redirect (also covers returning from deposit.tixhub.win).
+  // before the gateway redirect (also covers returning from the cPanel payment
+  // page, which redirects back to /deposit?paid=1 after a verified payment).
   // A saved order older than 15 minutes is auto-cancelled immediately.
   useEffect(() => {
     if (subPage !== 'pay_deposit' || !isLoggedIn) return;
@@ -880,6 +864,12 @@ export default function App() {
           setPayPhase('pending');
           pollPayStatus(saved.morderno);
         }
+      } else if (new URLSearchParams(window.location.search).get('paid') === '1') {
+        // Returned from the payment page but no saved order — the balance was
+        // credited by the callback; make sure the UI shows the fresh amount.
+        syncServerBalance();
+        notify('পেমেন্ট ভেরিফাইড হয়েছে! ব্যালেন্স যোগ হয়েছে।');
+        window.history.replaceState({}, '', '/deposit');
       }
     } catch { /* ignore */ }
     return stopPayPolling;
@@ -907,20 +897,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payPhase, payOrder]);
 
-  // Bridge: send the user to deposit.tixhub.win logged in with the same account.
-  const handleDepositBridge = async () => {
-    if (bridgeLoading) return;
-    setBridgeLoading(true);
-    try {
-      const res = await fetch('/api/bridge/deposit-url', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-      const data = await safeJson(res);
-      if (!res.ok || !data.url) throw new Error(sessionExpired(res, data) || 'bridge failed');
-      window.location.href = data.url;
-    } catch (err) {
-      setBridgeLoading(false);
-      notify(err instanceof Error && err.message ? err.message : 'ডিপোজিট পেজ খুলতে সমস্যা হয়েছে, আবার চেষ্টা করুন', 'error');
-    }
-  };
+  // Deposit buttons (header +Add, wallet card, TOP-UP) all open the /deposit page.
+  const openDepositPage = () => setSubPage('pay_deposit');
 
   const startGatewayDeposit = async () => {
     if (payBusy) return;
@@ -1804,7 +1782,6 @@ export default function App() {
               <span className="text-sm font-extrabold text-amber-400">
                 {subPage === 'spin' && 'স্পিন টু উইন'}
                 {subPage === 'pay_deposit' && 'অটো ডিপোজিট'}
-                {subPage === 'deposit' && 'ফান্ড ডিপোজিট'}
                 {subPage === 'withdraw' && 'ফান্ড উইথড্র'}
                 {subPage === 'history' && 'লেনদেন হিস্ট্রি'}
                 {subPage === 'info' && 'প্রোফাইল ইনফো'}
@@ -1830,11 +1807,10 @@ export default function App() {
                 <div className="flex items-center gap-2 mt-1">
                   <span className="text-lg font-black tracking-tight text-white">৳{balance.toLocaleString()}</span>
                   <button
-                    onClick={handleDepositBridge}
-                    disabled={bridgeLoading}
+                    onClick={openDepositPage}
                     className="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 text-[10px] font-black shadow transition active:scale-95"
                   >
-                    {bridgeLoading ? '...' : '+ Add'}
+                    + Add
                   </button>
                 </div>
               </div>
@@ -1971,94 +1947,7 @@ export default function App() {
           </div>
         )}
 
-        {subPage === 'deposit' && (
-          <form onSubmit={handleUserDepositSubmit} className="bg-[#131C31] border border-slate-800 rounded-2xl p-4 space-y-3.5">
-            <div className="bg-[#0B1120] border border-amber-500/30 rounded-xl p-3 text-xs space-y-1">
-              <p className="font-bold text-amber-400">পেমেন্ট গেটওয়ে নম্বর (Send Money / Cash Out)</p>
-              <p className="text-slate-300">bKash / Nagad Personal: <strong className="text-white font-mono">01700-112233</strong></p>
-            </div>
-
-            <div>
-              <label className="text-xs text-slate-300 block mb-1.5">পেমেন্ট মাধ্যম নির্বাচন করুন</label>
-              <div className="grid grid-cols-2 gap-2.5">
-                {['bKash', 'Nagad'].map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setDepMethod(m)}
-                    className={`relative overflow-hidden rounded-2xl p-1 text-xs font-extrabold border transition-all active:scale-95 ${
-                      depMethod === m
-                        ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 border-amber-200 shadow-md shadow-amber-500/25'
-                        : 'bg-gradient-to-b from-[#16213A] to-[#11192C] text-slate-300 border-slate-800'
-                    }`}
-                  >
-                    <span className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#0B1120] z-10" />
-                    <span className="absolute -right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#0B1120] z-10" />
-                    <div className="border border-dashed border-current/25 rounded-[12px] py-2">{m}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs text-slate-300 block mb-1">পরিমাণ (৳)</label>
-              <div className="grid grid-cols-4 gap-1.5 mb-2">
-                {['500', '1000', '2000', '5000'].map((amt) => (
-                  <button
-                    key={amt}
-                    type="button"
-                    onClick={() => setDepAmount(amt)}
-                    className={`relative overflow-hidden rounded-xl p-0.5 text-xs font-extrabold border transition-all active:scale-95 ${
-                      depAmount === amt
-                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 shadow'
-                        : 'bg-[#0B1120] border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    <div className="border border-dashed border-current/20 rounded-[10px] py-1.5">৳{amt}</div>
-                  </button>
-                ))}
-              </div>
-              <input
-                type="number"
-                required
-                min="100"
-                value={depAmount}
-                onChange={(e) => setDepAmount(e.target.value)}
-                className="w-full bg-[#0B1120] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs text-slate-300 block mb-1">সেন্ডার মোবাইল নম্বর</label>
-              <input
-                type="tel"
-                value={depSender}
-                onChange={(e) => setDepSender(e.target.value)}
-                placeholder={userProfile.phone}
-                className="w-full bg-[#0B1120] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs text-slate-300 block mb-1">Transaction ID (TrxID)</label>
-              <input
-                type="text"
-                required
-                value={depTrxId}
-                onChange={(e) => setDepTrxId(e.target.value)}
-                placeholder="যেমন: BKH89X21PL"
-                className="w-full bg-[#0B1120] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white uppercase font-mono"
-              />
-            </div>
-
-            <TicketButton type="submit" variant="emerald" className="w-full text-sm">
-              <CheckCircle2 className="w-4 h-4" />
-              <span>ডিপোজিট সাবমিট করুন</span>
-            </TicketButton>
-          </form>
-        )}
-
-        {/* ==================== GATEWAY DEPOSIT (/deposit) — same flow as deposit.tixhub.win ==================== */}
+        {/* ==================== GATEWAY DEPOSIT (/deposit) — auto deposit via the cPanel payment server ==================== */}
         {subPage === 'pay_deposit' && (
           <div className="space-y-3.5">
             {/* Live server balance card */}
@@ -2093,7 +1982,7 @@ export default function App() {
                   <p className="font-bold text-emerald-400 text-xs flex items-center gap-1.5">
                     <Zap className="w-3.5 h-3.5" /> অটো ডিপোজিট (পেমেন্ট গেটওয়ে)
                   </p>
-                  <p>bKash / Nagad সিলেক্ট করে পরিমাণ দিন → পেমেন্ট চাপলে গেটওয়ে পেজ খুলবে। পেমেন্ট শেষ হলে ব্যালেন্স <strong className="text-white">অটোমেটিক যোগ</strong> হয়ে যাবে।</p>
+                  <p>bKash / Nagad সিলেক্ট করে পরিমাণ দিন → পেমেন্ট চাপলে সিকিউর পেমেন্ট পেজ খুলবে। পেমেন্ট ভেরিফাই হলে ব্যালেন্স <strong className="text-white">অটোমেটিক যোগ</strong> হয়ে যাবে।</p>
                 </div>
 
                 <div>
@@ -2200,9 +2089,10 @@ export default function App() {
             {payPhase === 'success' && payOrder && (
               <div className="bg-[#131C31] border border-emerald-500/50 rounded-2xl p-5 text-center space-y-2.5">
                 <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
-                <h3 className="text-sm font-bold text-white">ডিপোজিট সফল হয়েছে!</h3>
+                <h3 className="text-sm font-bold text-white">পেমেন্ট ভেরিফাইড হয়েছে!</h3>
                 <p className="text-2xl font-black text-emerald-400">+৳{Number(payOrder.amount).toLocaleString()}</p>
                 <p className="text-xs text-slate-400">
+                  পেমেন্ট সফলভাবে যাচাই হয়েছে এবং ব্যালেন্স যোগ হয়েছে।<br />
                   নতুন ব্যালেন্স: <strong className="text-white">৳{balance.toLocaleString()}</strong>
                 </p>
                 <TicketButton variant="dark" onClick={cancelGatewayDeposit} className="w-full text-xs">
@@ -2863,9 +2753,9 @@ export default function App() {
                     iconBox: 'bg-gradient-to-br from-emerald-300 to-teal-500 text-slate-950 shadow-emerald-500/25',
                     cardBg: 'from-emerald-500/15 via-[#16213A] to-[#11192C] border-emerald-500/35 hover:border-emerald-400',
                     subColor: 'text-emerald-400',
-                    // Same as the profile/fund page deposit button: open the
-                    // cPanel deposit site logged in as this user (bridge login).
-                    onClick: handleDepositBridge
+                    // Same as the wallet card deposit button: open the auto
+                    // deposit page (bKash/Nagad -> amount -> gateway payment).
+                    onClick: openDepositPage
                   },
                   {
                     title: 'WITHDRAW',
@@ -2989,7 +2879,7 @@ export default function App() {
               <h2 className="text-base font-extrabold text-white flex items-center gap-2">
                 <Ticket className="w-5 h-5 text-amber-400" /> প্রিমিয়াম টিকিট শপ
               </h2>
-              <TicketButton variant="emerald" onClick={() => setSubPage('deposit')} className="text-xs">
+              <TicketButton variant="emerald" onClick={() => setSubPage('pay_deposit')} className="text-xs">
                 <Plus className="w-3.5 h-3.5" />
                 <span>টপ-আপ</span>
               </TicketButton>
@@ -3303,9 +3193,9 @@ export default function App() {
                     <div className="text-2xl font-black text-white tracking-tight">৳{balance.toLocaleString()}</div>
                   </div>
                   <div className="flex gap-2">
-                    <TicketButton variant="emerald" onClick={handleDepositBridge} className="text-xs">
+                    <TicketButton variant="emerald" onClick={openDepositPage} className="text-xs">
                       <ArrowDownLeft className="w-3.5 h-3.5" />
-                      <span>{bridgeLoading ? '...' : 'ডিপোজিট'}</span>
+                      <span>ডিপোজিট</span>
                     </TicketButton>
                     <TicketButton variant="gold" onClick={() => setSubPage('withdraw')} className="text-xs">
                       <ArrowUpRight className="w-3.5 h-3.5" />

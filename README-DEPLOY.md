@@ -1,144 +1,113 @@
-# TixHub — Payment Gateway Update (Bridge + Main-Site Deposit)
+# TixHub — Deposit System (cPanel Deposit Server Edition)
 
-This update contains the two changes:
+This build contains the cleaned-up deposit flow:
 
-1. **cPanel deposit server (`deposit-app`)** — brand-new TixHub-style deposit page
-   (bKash + Nagad only → amount → payment), a login bridge with the main website,
-   and automatic balance sync into the tixhub D1 database after every successful
-   deposit. Back button and post-payment redirect go to the main site.
-2. **Main website (`tixhub2`, Cloudflare Pages)** — a new standalone deposit page at
-   **`/deposit`** powered by the same server logic (ported to Pages Functions with
-   D1 as storage), plus the bridge redirect on the deposit buttons.
+1. **Main website (`tixhub.win`, Cloudflare Pages + D1)** — the `/deposit` page UI
+   is unchanged for users (bKash/Nagad → amount → পেমেন্ট করুন → pending →
+   verified screen). All the old direct-gateway code, the login bridge and the
+   manual fund-deposit form were **removed**. The backend now forwards every
+   deposit to the cPanel deposit server as a signed JSON request and updates the
+   balance when the signed callback arrives.
+2. **cPanel deposit server (`deposit.tixhub.win`, Node.js on cPanel)** — a new,
+   dedicated server that holds the gateway merchant keys, signs and creates the
+   payments, shows the branded payment page, receives the gateway callback and
+   forwards a verified JSON callback to the main website.
 
-Nothing else was changed — all existing endpoints, the manual "ফান্ড ডিপোজিট" form
-(now at `/fund-deposit`), the profile page and every other button keep their old
-behavior.
+Nothing else changed — auth, withdraw, wallets, tickets, spin, scratch and all
+other pages keep their old behavior.
 
 ---
 
-## 1. How the bridge works
+## 1. How the new deposit flow works
 
 ```
-tixhub.win                     deposit.tixhub.win (cPanel)            Cloudflare D1 (REST)
-──────────                     ───────────────────────────            ────────────────────
-click deposit button
+tixhub.win (CF Pages)            deposit.tixhub.win (cPanel, static IP)         Payment Gateway
+─────────────────────            ──────────────────────────────────────         ───────────────
+/deposit  bKash/Nagad + amount
+   │  POST /api/pay/deposit
+   │  (logged-in session)
    │
-   │  POST /api/bridge/deposit-url
-   │  (creates a one-time token) ───────────────────────────────► bridge_tokens INSERT
+   │  signed JSON ───────────►  POST /api/deposit/create
+   │                            verify HMAC → create gateway pay-in ────►  /pay/payin/create
+   │                            store transaction                          (from STATIC IP)
+   │  ◄─── { payurl } ────────  returns payment page URL
    │
-redirect ────────────────────►  /?bridge=<token>
-                                   │
-                                   │  POST /api/bridge/login
-                                   │  validates token ──────────────────► bridge_tokens
-                                   │  (single-use, 10 min TTL)           UPDATE used_at
-                                   │
-                                logged in as the SAME user,
-                                sees his tixhub balance
-                                   │
-                                bKash / Nagad → amount → পেমেন্ট
-                                   │
-                                gateway callback / status query
-                                   │
-                                   │  credits wallet ───────────────────► deposit_credits
-                                   │  (idempotent, exactly once)          + users.balance +=
-                                   │
-success screen ───────────────►  auto-redirect to tixhub.win/deposit
-(back button → tixhub.win)      (balance already updated there)
+browser ─► deposit.tixhub.win/pay/<morderno>   (branded payment page)
+   │        auto-opens gateway cashier → user pays
+   │
+   │                                                             gateway callback
+   │                            POST /api/callbacks/payin  ◄──────────── (gateway → cPanel)
+   │                            verify gateway MD5 sign + amount
+   │
+   │  signed JSON callback ───  POST https://tixhub.win/api/callbacks/deposit
+   │  (retried until 200)         verify HMAC → credit balance EXACTLY ONCE
+   │                              (deposit_credits PK makes it idempotent)
+   │
+poll /api/pay/transactions/<morderno>/refresh ──► status=1 → "পেমেন্ট ভেরিফাইড হয়েছে!"
 ```
+
+Safety properties (money can never be lost or double-credited):
+
+* The gateway only ever talks to the cPanel server (static IP whitelist).
+* Every main-site ↔ cPanel message is HMAC-SHA256 signed (`DEPOSIT_API_SECRET`)
+  with a timestamp, so forged/replayed requests are rejected.
+* The gateway callback is verified with the gateway MD5/SHA256/RSA signature
+  **and** the merchantno before anything is forwarded.
+* Balance credit is idempotent on the main site (deposit_credits table) AND the
+  status polling endpoint applies the same credit independently — so the
+  callback path and the polling path can race without double-crediting.
+* If the main site is unreachable, the cPanel server retries the callback
+  (backoff + periodic sweep) until it is acknowledged.
+* A late success callback always credits, even after the 15-minute UI timeout.
 
 ## 2. Deploy: main website (Cloudflare Pages)
 
-1. **Apply the D1 migration** (adds `users.balance`, `deposits`, `deposit_credits`,
-   `bridge_tokens` tables) — run locally once against the production database:
+1. **Apply the D1 migrations** (adds `users.balance`, `deposits`,
+   `deposit_credits`; drops the old `bridge_tokens`):
 
    ```bash
    npx wrangler d1 migrations apply tixhub-db --remote
    ```
 
-   No command line? Do it in the dashboard instead:
-   Cloudflare dashboard → **Storage & Databases → D1 SQL Console** → pick
-   database `tixhub-db` → run the three files from `migrations/console/` in
-   order (step1, step2, step3) — each is one statement per line, no comments,
-   and safe to run twice. Do NOT paste the whole `0004_gateway_deposits.sql`
-   in one go: the console can split it incorrectly (that produces
-   “no such table: main.bridge_tokens”).
+   No command line? Cloudflare dashboard → **Storage & Databases → D1 → SQL
+   Console** → database `tixhub-db` → paste the whole
+   `tixhub-database-fix.sql` file → Run.
 
-   ⚠️ Do not skip this step: without the migration every gateway/bridge API
-   call fails with a raw database error (the browser shows
-   “JSON.parse: unexpected character” and the deposit page won't open).
+2. **Set the variables** (Cloudflare Pages → your project → Settings →
+   Environment variables — or keep them in `wrangler.toml`):
 
-2. **Deploy the project** as before (Pages build output `dist/`, functions in
-   `functions/`). Deploy with `npx wrangler pages deploy dist` or connect the repo.
+   | Variable | Value |
+   | --- | --- |
+   | `DEPOSIT_SERVER_URL` | `https://deposit.tixhub.win` |
+   | `DEPOSIT_API_SECRET` | the shared secret (same on both servers) |
 
-3. **Environment variables** — already set in `wrangler.toml [vars]`:
-   `PAYMENT_API_BASE_URL`, `PAYMENT_MERCHANT_NO`, `PAYMENT_SIGN_TYPE`,
-   `PAYMENT_SIGNING_KEY`, `PAYMENT_CALLBACK_BASE_URL`, `DEPOSIT_SITE_URL`.
-   To rotate the signing key, change it in the Pages dashboard
-   (Settings → Environment variables) — dashboard values override wrangler.toml.
+   **The old `PAYMENT_*` variables are no longer used** — you can delete them
+   from the dashboard so the merchant keys live ONLY on the cPanel server.
 
-4. Done. `/deposit` is live; deposit buttons (header "+ Add", fund page "ডিপোজিট")
-   now redirect to the cPanel deposit site logged in as the same user.
+3. Build & deploy:
 
-> **If the gateway rejects requests coming from Cloudflare IPs** (you said the
-> gateway needs the cPanel static IP): uncomment `PAYMENT_PROXY_BASE_URL` in
-> `wrangler.toml` (or add it in the dashboard) with the value
-> `https://deposit.tixhub.win`. The main site will then route all gateway calls
-> through your cPanel server automatically — no other change needed. Callbacks
-> still go to `tixhub.win/api/callbacks/payin`.
-
-## 3. Deploy: cPanel deposit server (`deposit-app`)
-
-1. Upload the zip and extract it over the existing deployment (same structure —
-   `server.mjs`, `dist/`, `node_modules/`, `data/`, `loader.cjs`).
-2. **Edit `.env`** and fill in the two Cloudflare values (this is the
-   "Cloudflare REST API for database access" step):
-
-   ```env
-   CLOUDFLARE_ACCOUNT_ID=<your Cloudflare account id>
-   CLOUDFLARE_API_TOKEN=<API token with D1 Edit permission>
-   CLOUDFLARE_D1_DATABASE_ID=72676ce6-a43b-4d30-a266-2c9d6457f86d
-   MAIN_SITE_URL=https://tixhub.win
+   ```bash
+   npm install
+   npm run build
+   npx wrangler pages deploy dist
    ```
 
-   - Account ID: Cloudflare dashboard → Workers & Pages → right sidebar.
-   - API token: My Profile → API Tokens → Create Token → Custom token →
-     Account → **D1 → Edit** (scope it to the tixhub account).
-3. Restart the Node app (cPanel → Setup Node.js App → Restart, or touch
-   `tmp/restart.txt`).
-4. Verify: open `https://deposit.tixhub.win/api/bridge/session` — it should answer
-   JSON with `mainSiteUrl`. If you get a 503, the Cloudflare values in `.env` are
-   missing/wrong.
+## 3. Deploy: cPanel deposit server
 
-## 4. Test checklist after deployment
+Everything is in the separate package **`cpanel-deposit-server.zip`** — upload
+it to your cPanel hosting, create a Node.js app ("Setup Node.js App"), fill in
+the `.env` (merchant no, signing key, shared secret, callback base URL) and
+restart. The full step-by-step walkthrough (with screenshots-style numbered
+steps, IP whitelisting and testing) is in the setup guide document that
+accompanies this zip.
 
-- [ ] Log in on tixhub.win → click the balance-card **"+ Add"** (or fund page
-      **ডিপোজিট**) → lands on deposit.tixhub.win already logged in, name + balance shown.
-- [ ] Back arrow (top-left) on the deposit page → returns to tixhub.win.
-- [ ] Pay ৳100–500 with bKash/Nagad → success screen → auto-redirect to
-      `tixhub.win/deposit` → balance updated.
-- [ ] Direct URL `tixhub.win/deposit` → the new standalone deposit page (not linked
-      from the profile page), same flow with the main-site UI.
-- [ ] The old manual form still opens from the hub "TOP-UP" / tickets "টপ-আপ"
-      buttons at `tixhub.win/fund-deposit`.
+## 4. Test checklist
 
-## 5. Files changed
-
-**tixhub2 (Cloudflare)**
-- `migrations/0004_gateway_deposits.sql` (new)
-- `functions/_shared/payment.ts` (new — gateway signing/verification + D1 credit logic)
-- `functions/api/pay/[[path]].ts`, `functions/api/callbacks/[[path]].ts`, `functions/api/bridge/[[path]].ts` (new)
-- `src/App.tsx` (new `/deposit` page, balance sync, deposit buttons → bridge redirect)
-- `wrangler.toml` (`[vars]`), `.env`, `.dev.vars`, `dist/` (rebuilt)
-
-**deposit-app (cPanel)**
-- `dist/index.html` (completely new TixHub-style UI — old AI Studio UI removed)
-- `server.mjs` (bridge login/session endpoints, D1 REST sync after credit — all
-  existing endpoints untouched)
-- `.env` (new bridge section)
-
-## 6. Domain note
-
-You mentioned `deposit.tixhub.com` — the configs use **`deposit.tixhub.win`**
-(matching `PAYMENT_CALLBACK_BASE_URL` already in your `.env`). If the real domain
-is different, set it in `wrangler.toml [vars] → DEPOSIT_SITE_URL` and in the
-deposit-app `.env → MAIN_SITE_URL` for the reverse direction.
+1. Open `https://tixhub.win/deposit` logged in → select bKash → ৳100 → পেমেন্ট করুন.
+2. The branded payment page opens on `deposit.tixhub.win/pay/<morderno>` and
+   forwards to the gateway cashier.
+3. Pay with the gateway sandbox/real account.
+4. Within seconds the `/deposit` page flips to **পেমেন্ট ভেরিফাইড হয়েছে!** and
+   the balance (also in the header and profile) has increased.
+5. `POST https://deposit.tixhub.win/api/health` returns `{"ok":true,...}` —
+   handy for a quick server check.

@@ -9,15 +9,15 @@ database_id = "72676ce6-a43b-4d30-a266-2c9d6457f86d"
 migrations_dir = "migrations"
 
 [vars]
-# Payment gateway (same merchant account as the cPanel deposit server)
-PAYMENT_API_BASE_URL = "https://xsapi.aeeapi.com"
-PAYMENT_MERCHANT_NO = "U261223211840861027"
-PAYMENT_SIGN_TYPE = "MD5"
-PAYMENT_SIGNING_KEY = "697a5bce78e8413c8926f80260338137"
-# Where the gateway sends pay-in callbacks (this main website)
-PAYMENT_CALLBACK_BASE_URL = "https://tixhub.win"
-# Where the deposit buttons redirect (cPanel deposit server)
-DEPOSIT_SITE_URL = "https://deposit.tixhub.win"
-# Optional: if the gateway only accepts the cPanel static IP, uncomment to
-# route gateway calls through the deposit server instead of calling it directly:
-# PAYMENT_PROXY_BASE_URL = "https://deposit.tixhub.win"
+# ---------------------------------------------------------------------------
+# cPanel deposit server (deposit.tixhub.win) — ALL gateway traffic goes
+# through it, because only that server has the static IP the payment
+# gateway whitelists. The main website never touches the gateway directly
+# and does NOT hold the merchant keys.
+# ---------------------------------------------------------------------------
+# Base URL of the cPanel deposit server (no trailing slash)
+DEPOSIT_SERVER_URL = "https://deposit.tixhub.win"
+# Shared HMAC secret for the JSON connection. MUST be exactly the same value
+# as DEPOSIT_API_SECRET in the cPanel server .env file. Rotate it any time —
+# change it on both servers at once.
+DEPOSIT_API_SECRET = "b1c7271eb6ba813f0f9b6c8e25a065f46c92f6c956760f894ca041d4dfa4c5cc"

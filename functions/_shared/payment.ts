@@ -1,11 +1,21 @@
-// Shared payment gateway library for TixHub Cloudflare Pages Functions.
-// This is the same server logic as the cPanel deposit-app (server.mjs):
-// identical signing, endpoints, status codes and idempotent wallet credit —
-// only the storage is swapped from a JSON file to the D1 database.
+// ---------------------------------------------------------------------------
+// TixHub deposit module (main website side).
+//
+// The main website NO LONGER talks to the payment gateway directly and it does
+// NOT hold the gateway merchant keys. Every deposit is executed by the cPanel
+// deposit server (https://deposit.tixhub.win) — that is the only server with a
+// static IP, which is what the payment gateway whitelists.
+//
+// Communication with the cPanel server is a signed JSON API:
+//   * every request carries two headers:
+//       X-Deposit-Timestamp : current epoch millis
+//       X-Deposit-Sign      : HMAC-SHA256( `${timestamp}.${rawBody}`, secret )
+//   * the same secret (DEPOSIT_API_SECRET) is configured on both servers.
+//   * the cPanel server forwards verified gateway callbacks to
+//       POST /api/callbacks/deposit   (signed exactly the same way)
+//     and this module credits the user balance exactly once (deposit_credits).
+// ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// Types (minimal D1 / Workers interfaces so no extra dependency is needed)
-// ---------------------------------------------------------------------------
 export interface D1Result<T> { results: T[]; meta?: { changes?: number } }
 export interface D1Statement {
   bind(...values: unknown[]): D1Statement;
@@ -15,33 +25,29 @@ export interface D1Statement {
 }
 export interface D1Database { prepare(query: string): D1Statement }
 
-export interface PayEnv {
-  PAYMENT_API_BASE_URL?: string;
-  PAYMENT_MERCHANT_NO?: string;
-  PAYMENT_SIGN_TYPE?: string;
-  PAYMENT_SIGNING_KEY?: string;
-  PAYMENT_CALLBACK_BASE_URL?: string;
-  // Optional: route gateway calls through the cPanel deposit server
-  // (set to https://deposit.tixhub.win if the gateway only accepts its static IP)
-  PAYMENT_PROXY_BASE_URL?: string;
+export interface DepositEnv {
+  DB: D1Database;
+  // Base URL of the cPanel deposit server, e.g. https://deposit.tixhub.win
+  DEPOSIT_SERVER_URL?: string;
+  // Shared HMAC secret — MUST match DEPOSIT_API_SECRET on the cPanel server.
+  DEPOSIT_API_SECRET?: string;
 }
 
-const DEFAULT_API_BASE_URL = 'https://xsapi.aeeapi.com';
-export const PAY_CODES: Record<string, string> = { bKash: 'bdt_bkash', Nagad: 'bdt_nagad' };
 export const MIN_DEPOSIT = 100;
 export const MAX_DEPOSIT = 50000;
 
-// A pending deposit request auto-cancels after 15 minutes. A gateway success
-// callback that arrives later is still credited exactly once (money-safe).
+// A pending deposit request auto-cancels after 15 minutes (UI only).
+// A gateway success callback that arrives later is still credited exactly
+// once — money is never lost because of the timeout.
 export const DEPOSIT_TIMEOUT_MS = 15 * 60 * 1000;
 export const DEPOSIT_TIMEOUT_MESSAGE = 'সময় শেষ (১৫ মিনিট) — পেমেন্ট নিশ্চিত হয়নি, ডিপোজিট রিকুয়েস্ট অটো বাতিল হয়েছে।';
 
 export const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 
-// Turn an unexpected server error (bad DB migration, gateway outage, …) into a
-// readable JSON response, so the app never receives a non-JSON error body that
-// crashes JSON.parse in the browser. `detail` keeps the raw message for logs.
+// Turn an unexpected server error (bad DB migration, deposit server outage, …)
+// into a readable JSON response, so the app never receives a non-JSON error
+// body that crashes JSON.parse in the browser.
 export const jsonServerError = (err: unknown) => {
   const msg = err instanceof Error ? err.message : String(err);
   const dbNotReady = /no such table|no such column|SQLITE|D1_ERROR/i.test(msg);
@@ -58,125 +64,115 @@ export const jsonServerError = (err: unknown) => {
 };
 
 // ---------------------------------------------------------------------------
-// MD5 — the gateway signs with MD5, which Web Crypto does not provide,
-// so a compact pure-JS implementation is used (UTF-8, lowercase hex).
+// HMAC signing for the JSON connection with the cPanel deposit server
 // ---------------------------------------------------------------------------
-const MD5_SHIFT = [
-  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-];
-const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296)) as number[];
-
-export function md5(input: string): string {
-  const bytes = new TextEncoder().encode(input);
-  const origLen = bytes.length;
-  const bitLenLo = (origLen << 3) >>> 0;
-  const bitLenHi = Math.floor(origLen / 536870912);
-  const paddedLen = (((origLen + 8) >>> 6) + 1) << 6;
-  const data = new Uint8Array(paddedLen);
-  data.set(bytes);
-  data[origLen] = 0x80;
-  const view = new DataView(data.buffer);
-  view.setUint32(paddedLen - 8, bitLenLo, true);
-  view.setUint32(paddedLen - 4, bitLenHi, true);
-
-  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
-  const M = new Int32Array(16);
-  for (let chunk = 0; chunk < paddedLen; chunk += 64) {
-    for (let i = 0; i < 16; i++) M[i] = view.getInt32(chunk + i * 4, true);
-    let A = a0, B = b0, C = c0, D = d0;
-    for (let i = 0; i < 64; i++) {
-      let F: number, g: number;
-      if (i < 16) { F = (B & C) | (~B & D); g = i; }
-      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
-      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
-      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
-      F = (F + A + MD5_K[i] + M[g]) | 0;
-      A = D; D = C; C = B;
-      const n = MD5_SHIFT[i];
-      B = (B + ((F << n) | (F >>> (32 - n)))) | 0;
-    }
-    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
-  }
-  const out = new DataView(new ArrayBuffer(16));
-  out.setInt32(0, a0, true); out.setInt32(4, b0, true); out.setInt32(8, c0, true); out.setInt32(12, d0, true);
-  return Array.from(new Uint8Array(out.buffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
+export function depositConfigStatus(env: DepositEnv) {
+  const missing: string[] = [];
+  if (!env.DEPOSIT_SERVER_URL) missing.push('DEPOSIT_SERVER_URL');
+  if (!env.DEPOSIT_API_SECRET) missing.push('DEPOSIT_API_SECRET');
+  return { configured: missing.length === 0, missing };
 }
 
-// ---------------------------------------------------------------------------
-// Signing (mirrors server/paymentGateway.ts of the deposit-app)
-// ---------------------------------------------------------------------------
-const SIGNED_FIELDS = {
-  payinCreate: ['merchantno', 'morderno', 'amount', 'paycode', 'timestamp', 'callbackurl', 'clientip'],
-  payinCallback: ['merchantno', 'orderno', 'morderno', 'paycode', 'amount', 'fee', 'timestamp', 'status'],
-  payinQuery: ['merchantno', 'orderno', 'morderno', 'timestamp'],
-};
+async function hmacSha256Hex(secret: string, message: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
-function readConfig(env: PayEnv) {
+function safeEquals(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/**
+ * Verifies an incoming signed request from the cPanel deposit server
+ * (used by /api/callbacks/deposit). Rejects replays older than 10 minutes.
+ */
+export async function verifyDepositSignature(
+  request: Request,
+  rawBody: string,
+  secret: string,
+): Promise<{ verified: boolean; reason?: string }> {
+  const timestamp = request.headers.get('X-Deposit-Timestamp') || '';
+  const received = (request.headers.get('X-Deposit-Sign') || '').trim().toLowerCase();
+  if (!timestamp || !received) return { verified: false, reason: 'Missing signature headers' };
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts)) return { verified: false, reason: 'Bad timestamp' };
+  if (Math.abs(Date.now() - ts) > 10 * 60 * 1000) return { verified: false, reason: 'Timestamp out of range (replay?)' };
+  const expected = await hmacSha256Hex(secret, `${timestamp}.${rawBody}`);
+  return safeEquals(expected, received)
+    ? { verified: true }
+    : { verified: false, reason: 'Signature mismatch (check DEPOSIT_API_SECRET on both servers)' };
+}
+
+/** Signs an outgoing request body for the cPanel deposit server. */
+async function depositHeaders(secret: string, rawBody: string): Promise<Record<string, string>> {
+  const timestamp = String(Date.now());
   return {
-    baseUrl: (env.PAYMENT_API_BASE_URL || DEFAULT_API_BASE_URL).replace(/\/+$/, ''),
-    merchantNo: (env.PAYMENT_MERCHANT_NO || '').trim(),
-    signType: (env.PAYMENT_SIGN_TYPE || 'MD5').trim().toUpperCase(),
-    signingKey: (env.PAYMENT_SIGNING_KEY || '').trim(),
-    proxyBase: (env.PAYMENT_PROXY_BASE_URL || '').trim().replace(/\/+$/, ''),
-    callbackBase: (env.PAYMENT_CALLBACK_BASE_URL || '').trim().replace(/\/+$/, ''),
+    'Content-Type': 'application/json; charset=utf-8',
+    Accept: 'application/json',
+    'X-Deposit-Timestamp': timestamp,
+    'X-Deposit-Sign': await hmacSha256Hex(secret, `${timestamp}.${rawBody}`),
   };
 }
 
-export function gatewayConfigStatus(env: PayEnv) {
-  const c = readConfig(env);
-  const missing: string[] = [];
-  if (!c.merchantNo) missing.push('PAYMENT_MERCHANT_NO');
-  if (c.signType === 'MD5' && !c.signingKey) missing.push('PAYMENT_SIGNING_KEY');
-  return { configured: missing.length === 0, missing, signType: c.signType };
+export interface DepositServerResult {
+  ok: boolean;
+  httpStatus: number;
+  data?: Record<string, unknown>;
+  error?: string;
 }
 
-function buildSigningString(params: Record<string, unknown>, allowed: string[]): string {
-  const set = new Set(allowed);
-  return Object.keys(params)
-    .filter((k) => set.has(k) && params[k] !== undefined && params[k] !== null && String(params[k]) !== '')
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .map((k) => `${k}=${params[k]}`)
-    .join('&');
-}
-
-function signString(signingString: string, signType: string, signingKey: string): Promise<string> {
-  if (signType === 'MD5') return Promise.resolve(md5(`${signingString}&key=${signingKey}`).toLowerCase());
-  if (signType === 'SHA256') {
-    return crypto.subtle
-      .importKey('raw', new TextEncoder().encode(signingKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-      .then((key) => crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signingString)))
-      .then((buf) => btoa(String.fromCharCode(...new Uint8Array(buf))));
+/**
+ * Signed JSON call to the cPanel deposit server. Always resolves with a
+ * parsed envelope — network errors and non-JSON replies become { ok:false }.
+ */
+export async function callDepositServer(
+  env: DepositEnv,
+  method: 'GET' | 'POST',
+  path: string,
+  body?: Record<string, unknown>,
+  timeoutMs = 20000,
+): Promise<DepositServerResult> {
+  const base = (env.DEPOSIT_SERVER_URL || '').trim().replace(/\/+$/, '');
+  const secret = (env.DEPOSIT_API_SECRET || '').trim();
+  if (!base || !secret) {
+    return { ok: false, httpStatus: 0, error: 'Deposit server is not configured (DEPOSIT_SERVER_URL / DEPOSIT_API_SECRET).' };
   }
-  return Promise.reject(new Error(`Unsupported PAYMENT_SIGN_TYPE: ${signType} (use MD5 or SHA256)`));
-}
-
-export async function verifyPayinCallback(
-  payload: Record<string, unknown>,
-  env: PayEnv
-): Promise<{ verified: boolean; reason?: string }> {
-  const c = readConfig(env);
-  const received = typeof payload.sign === 'string' ? payload.sign.trim() : '';
-  const signingString = buildSigningString(payload, SIGNED_FIELDS.payinCallback);
-  if (!received) return { verified: false, reason: 'Missing sign field' };
-  if (!c.signingKey) return { verified: false, reason: 'PAYMENT_SIGNING_KEY is not configured' };
-  let expected: string;
+  const rawBody = body === undefined ? '' : JSON.stringify(body);
   try {
-    expected = await signString(signingString, c.signType, c.signingKey);
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: await depositHeaders(secret, rawBody),
+      body: method === 'POST' ? rawBody : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    let parsed: Record<string, unknown> | null = null;
+    try { parsed = await res.json() as Record<string, unknown>; } catch { /* non-JSON */ }
+    const ok = res.ok && parsed?.ok === true;
+    return {
+      ok,
+      httpStatus: res.status,
+      data: parsed && typeof parsed === 'object' ? parsed : undefined,
+      error: ok ? undefined
+        : (typeof parsed?.error === 'string' && parsed.error)
+          || `Deposit server returned HTTP ${res.status}`,
+    };
   } catch (err) {
-    return { verified: false, reason: err instanceof Error ? err.message : 'Signing failed' };
+    return { ok: false, httpStatus: 0, error: err instanceof Error ? err.message : 'Deposit server request failed.' };
   }
-  const verified =
-    c.signType === 'MD5'
-      ? expected === received.toLowerCase()
-      : expected === received;
-  return { verified, reason: verified ? undefined : 'Signature mismatch' };
 }
 
 // ---------------------------------------------------------------------------
-// Amount helpers
+// Amount / order helpers
 // ---------------------------------------------------------------------------
 export function formatAmount(raw: unknown): string {
   const text = String(raw ?? '').trim();
@@ -200,117 +196,6 @@ function safeUrl(raw: unknown): string | undefined {
     const u = new URL(raw.trim());
     return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : undefined;
   } catch { return undefined; }
-}
-
-// ---------------------------------------------------------------------------
-// Gateway calls — direct, or proxied through the cPanel deposit server
-// ---------------------------------------------------------------------------
-async function callGatewayDirect(
-  endpointPath: string,
-  payload: Record<string, unknown>,
-  signedFields: string[],
-  env: PayEnv
-): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; code?: number; msg?: string }> {
-  const c = readConfig(env);
-  const signingString = buildSigningString(payload, signedFields);
-  const sign = await signString(signingString, c.signType, c.signingKey);
-  const res = await fetch(`${c.baseUrl}${endpointPath}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json; charset=utf-8', Accept: 'application/json' },
-    body: JSON.stringify({ ...payload, signType: c.signType, sign }),
-    signal: AbortSignal.timeout(15000),
-  });
-  let parsed: Record<string, unknown> | null = null;
-  try { parsed = await res.json() as Record<string, unknown>; } catch { /* non-JSON */ }
-  const ok = res.ok && parsed?.code === 200;
-  const data = (parsed?.data && typeof parsed.data === 'object' ? parsed.data : undefined) as Record<string, unknown> | undefined;
-  return {
-    ok,
-    data,
-    code: typeof parsed?.code === 'number' ? parsed.code : res.status,
-    msg: typeof parsed?.msg === 'string' ? parsed.msg : undefined,
-    error: ok ? undefined : (typeof parsed?.msg === 'string' && parsed.msg) || `Gateway returned code ${parsed?.code ?? res.status}`,
-  };
-}
-
-async function callGatewayProxy(
-  action: 'payin' | 'query',
-  payload: Record<string, unknown>,
-  env: PayEnv
-): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; code?: number; msg?: string }> {
-  const c = readConfig(env);
-  const url = action === 'payin' ? `${c.proxyBase}/api/payment/payin` : `${c.proxyBase}/api/payment/payin/query`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json; charset=utf-8', Accept: 'application/json' },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(20000),
-  });
-  let parsed: Record<string, unknown> | null = null;
-  try { parsed = await res.json() as Record<string, unknown>; } catch { /* non-JSON */ }
-  // The cPanel /api/payment/* endpoints answer with the raw gateway envelope
-  // ({code, msg, data}) or an error envelope ({ok:false, error, response}).
-  const gw = (parsed?.response && typeof parsed.response === 'object' ? parsed.response : parsed) as Record<string, unknown> | null;
-  const ok = res.ok && gw?.code === 200;
-  const data = (gw?.data && typeof gw.data === 'object' ? gw.data : undefined) as Record<string, unknown> | undefined;
-  return {
-    ok,
-    data,
-    code: typeof gw?.code === 'number' ? gw.code : res.status,
-    msg: typeof gw?.msg === 'string' ? gw.msg : undefined,
-    error: ok ? undefined
-      : (typeof parsed?.error === 'string' && parsed.error)
-        || (typeof gw?.msg === 'string' && gw.msg)
-        || `Deposit server returned HTTP ${res.status}`,
-  };
-}
-
-export async function createGatewayPayin(
-  input: { morderno: string; amount: string; method: string; clientip: string; redirecturl?: string },
-  env: PayEnv
-): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
-  const c = readConfig(env);
-  if (!c.merchantNo) return { ok: false, error: 'PAYMENT_MERCHANT_NO is missing on the server.' };
-  const paycode = PAY_CODES[input.method];
-  if (!paycode) return { ok: false, error: 'Unsupported payment method.' };
-  const callbackurl = `${c.callbackBase}/api/callbacks/payin`;
-  const payload: Record<string, unknown> = {
-    merchantno: c.merchantNo,
-    morderno: input.morderno,
-    amount: input.amount,
-    paycode,
-    timestamp: String(Date.now()),
-    callbackurl,
-    redirecturl: safeUrl(input.redirecturl),
-    clientip: input.clientip,
-  };
-  if (c.proxyBase) {
-    // Proxied mode: the cPanel server signs and forwards (static IP / whitelist).
-    return callGatewayProxy('payin', {
-      morderno: input.morderno,
-      amount: input.amount,
-      paycode,
-      callbackurl,
-      redirecturl: safeUrl(input.redirecturl),
-      clientip: input.clientip,
-    }, env);
-  }
-  return callGatewayDirect('/pay/payin/create', payload, SIGNED_FIELDS.payinCreate, env);
-}
-
-export async function queryGatewayPayin(
-  input: { orderno?: string; morderno?: string },
-  env: PayEnv
-): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
-  const c = readConfig(env);
-  const payload: Record<string, unknown> = {
-    merchantno: c.merchantNo,
-    orderno: input.orderno,
-    morderno: input.morderno,
-    timestamp: String(Date.now()),
-  };
-  if (c.proxyBase) return callGatewayProxy('query', { orderno: input.orderno, morderno: input.morderno }, env);
-  return callGatewayDirect('/pay/payin/query', payload, SIGNED_FIELDS.payinQuery, env);
 }
 
 // ---------------------------------------------------------------------------
@@ -341,8 +226,9 @@ export async function getSessionUser(db: D1Database, request: Request): Promise<
 }
 
 // ---------------------------------------------------------------------------
-// Idempotent D1 credit — same guarantee as the deposit-app wallet store:
-// a deposit is credited exactly once, driven by the deposit_credits table.
+// Idempotent D1 credit — a deposit is credited exactly once, driven by the
+// deposit_credits table. Called from BOTH the cPanel server callback and the
+// status-polling endpoint, so double delivery can never double the balance.
 // ---------------------------------------------------------------------------
 const now = () => Date.now();
 
@@ -382,9 +268,17 @@ export async function getUserBalance(db: D1Database, userId: string): Promise<nu
   return row ? Number(row.balance) || 0 : 0;
 }
 
+export async function findDepositByOrderNo(db: D1Database, orderno: string): Promise<DepositRow | null> {
+  if (!orderno) return null;
+  return db.prepare('SELECT * FROM deposits WHERE orderno = ?').bind(orderno).first<DepositRow>();
+}
+
 /**
- * Applies a gateway Pay-in result to D1: updates the order row and — when the
- * gateway reports success (status === 1) — credits the user balance exactly once.
+ * Applies a pay-in result reported by the cPanel deposit server (which has
+ * already verified the gateway signature). status: 1 = success, 2 = failed.
+ * Credits the user balance EXACTLY ONCE via the deposit_credits primary key,
+ * even when the callback and a status poll arrive at the same moment, or a
+ * late callback arrives after the 15-minute UI timeout.
  */
 export async function applyPayinResult(
   db: D1Database,
@@ -415,7 +309,7 @@ export async function applyPayinResult(
       `INSERT INTO deposits (morderno, user_id, method, amount, status, orderno, payurl, source, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(morderno) DO UPDATE SET
-         status = excluded.status,
+         status = CASE WHEN deposits.status = 'success' AND ? = 2 THEN deposits.status ELSE excluded.status END,
          amount = CASE WHEN excluded.amount > 0 THEN excluded.amount ELSE deposits.amount END,
          orderno = COALESCE(excluded.orderno, deposits.orderno),
          payurl = COALESCE(excluded.payurl, deposits.payurl),
@@ -431,7 +325,8 @@ export async function applyPayinResult(
       input.payurl ?? null,
       input.source || existing?.source || 'web',
       existing?.created_at ?? now(),
-      now()
+      now(),
+      input.status,
     )
     .run();
 
@@ -456,3 +351,5 @@ export async function applyPayinResult(
   const balance = await getUserBalance(db, userId);
   return { found: true, credited: claimed, duplicate: !claimed, balance, userId };
 }
+
+export { safeUrl };

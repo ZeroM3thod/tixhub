@@ -4,14 +4,15 @@
 --
 --  WHAT THIS FIXES
 --  ---------------
---  1. The /deposit page error shown in your screenshot:
+--  1. The /deposit page error:
 --       "সার্ভারের ডাটাবেস এখনো প্রস্তুত নয় (D1 মাইগ্রেশন বাকি আছে),
 --        কিছুক্ষণ পরে আবার চেষ্টা করুন"
---  2. The deposit server (deposit.tixhub.win) syncing the balance into the
---     main website after a successful payment (it writes into the same
---     deposits / deposit_credits / users.balance tables below).
---  3. The login bridge (bridge_tokens) that logs you into
---     deposit.tixhub.win automatically as the tixhub.win user.
+--  2. The cPanel deposit server callbacks: verified payments arrive at
+--     /api/callbacks/deposit and credit users.balance exactly once via the
+--     deposit_credits table (both tables are created below).
+--  3. Removes the old bridge_tokens table (the deposit login bridge is no
+--     longer used — the main site backend forwards deposits to the cPanel
+--     deposit server itself).
 --
 --  WHERE TO RUN IT
 --  ---------------
@@ -65,8 +66,8 @@ CREATE INDEX IF NOT EXISTS wallets_user_id ON wallets(user_id);
 
 
 -- ---------------------------------------------------------------------------
--- STEP 2 — Payment-gateway tables (deposits, one-time credit log, login
---          bridge tokens). Skipped automatically if they already exist.
+-- STEP 2 — Payment-gateway tables (deposits + one-time credit log).
+--          Skipped automatically if they already exist.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS deposits (
   morderno TEXT PRIMARY KEY,
@@ -91,14 +92,8 @@ CREATE TABLE IF NOT EXISTS deposit_credits (
   created_at INTEGER NOT NULL
 );
 
--- One-time login tokens used to bridge tixhub.win -> deposit.tixhub.win
-CREATE TABLE IF NOT EXISTS bridge_tokens (
-  token TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL,
-  used_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS bridge_tokens_expiry ON bridge_tokens(expires_at);
+-- The old deposit login bridge is removed — drop its tokens table if present.
+DROP TABLE IF EXISTS bridge_tokens;
 
 
 -- ---------------------------------------------------------------------------
@@ -116,7 +111,7 @@ ALTER TABLE users ADD COLUMN withdraw_pin_salt TEXT;
 --          balance must be 0 or more, NOT an error)
 -- ---------------------------------------------------------------------------
 SELECT name AS table_name FROM sqlite_master
-WHERE type = 'table' AND name IN ('users','sessions','wallets','deposits','deposit_credits','bridge_tokens')
+WHERE type = 'table' AND name IN ('users','sessions','wallets','deposits','deposit_credits')
 ORDER BY name;
 
 SELECT id, name, email, balance FROM users LIMIT 5;
