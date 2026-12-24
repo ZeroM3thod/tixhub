@@ -7,6 +7,7 @@ binding = "DB"
 database_name = "tixhub-db"
 database_id = "72676ce6-a43b-4d30-a266-2c9d6457f86d"
 migrations_dir = "migrations"
+<<<<<<< HEAD
 
 [vars]
 # Payment gateway (same merchant account as the cPanel deposit server)
@@ -21,3 +22,5 @@ DEPOSIT_SITE_URL = "https://deposit.tixhub.win"
 # Optional: if the gateway only accepts the cPanel static IP, uncomment to
 # route gateway calls through the deposit server instead of calling it directly:
 # PAYMENT_PROXY_BASE_URL = "https://deposit.tixhub.win"
+=======
+>>>>>>> d584f7e98082dce5a8f22e6b317c16dce606f7fa

@@ -8,10 +8,14 @@ import {
 } from 'lucide-react';
 
 const pagePaths = { hub: '/', tickets: '/tickets', scratch: '/scratch', refer: '/refer', fund: '/fund' };
+<<<<<<< HEAD
 // pay_deposit = new gateway deposit page at /deposit (same flow as deposit.tixhub.win).
 // The old manual fund deposit form keeps its own page at /fund-deposit —
 // every existing deposit button still opens it (profile page stays untouched).
 const subPagePaths = { spin: '/spin', pay_deposit: '/deposit', deposit: '/fund-deposit', withdraw: '/withdraw', history: '/history', info: '/profile', wallet_bind: '/wallet', withdraw_pin: '/withdraw-pin', reset_pass: '/reset-password', refer_bonus: '/refer/bonus', daily_target: '/daily-target', support: '/support' };
+=======
+const subPagePaths = { spin: '/spin', deposit: '/deposit', withdraw: '/withdraw', history: '/history', info: '/profile', wallet_bind: '/wallet', withdraw_pin: '/withdraw-pin', reset_pass: '/reset-password', refer_bonus: '/refer/bonus', daily_target: '/daily-target', support: '/support' };
+>>>>>>> d584f7e98082dce5a8f22e6b317c16dce606f7fa
 const authRequest = async (path: string, body?: unknown) => {
   const response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const text = await response.text();
