@@ -3,7 +3,7 @@
 import {
   getSessionUser, gatewayConfigStatus, formatAmount, makeOrderNo,
   createGatewayPayin, queryGatewayPayin, applyPayinResult,
-  createDepositRow, getDepositRow, getUserBalance, json,
+  createDepositRow, getDepositRow, getUserBalance, json, jsonServerError,
   MIN_DEPOSIT, MAX_DEPOSIT,
   type PayEnv, type D1Database,
 } from '../../_shared/payment';
@@ -11,7 +11,17 @@ import {
 interface Env extends PayEnv { DB: D1Database }
 type PagesFunction<E> = (context: { request: Request; env: E }) => Response | Promise<Response>;
 
+// Outer catch-all: even an unexpected crash (missing D1 migration, gateway
+// outage) must answer with JSON so the app never hits a JSON.parse error.
 export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
+  try {
+    return await handlePayRequest(request, env);
+  } catch (err) {
+    return jsonServerError(err);
+  }
+};
+
+const handlePayRequest = async (request: Request, env: Env): Promise<Response> => {
   const url = new URL(request.url);
   const route = url.pathname.replace('/api/pay', '').replace(/\/$/, '') || '/';
 

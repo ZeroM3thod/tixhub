@@ -16,10 +16,17 @@ const authRequest = async (path: string, body?: unknown) => {
   const response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const text = await response.text();
   let data: { error?: string; user?: Record<string, unknown> };
-  try { data = JSON.parse(text); } catch { throw new Error(`সার্ভার সঠিক উত্তর দেয়নি (HTTP ${response.status})`); }
+  try { data = JSON.parse(text); } catch { throw new Error(`সার্ভার সঠিক উত্তর দেয়নি (HTTP ${response.status})`); }
   if (!response.ok) throw new Error(data.error || `অনুরোধ ব্যর্থ (HTTP ${response.status})`);
   return data;
 };
+// Same safe parsing for the gateway endpoints: a non-JSON server reply (proxy
+// error, plain-text 500) must become a readable error, not a JSON.parse crash.
+const safeJson = async (res: Response) => {
+  try { return await res.json(); } catch { throw new Error(`সার্ভার সঠিক উত্তর দেয়নি (HTTP ${res.status})`); }
+};
+const sessionExpired = (res: Response, data: { error?: string }) =>
+  res.status === 401 ? 'সেশন শেষ হয়ে গেছে, আবার লগইন করুন' : (data.error || 'অনুরোধ ব্যর্থ');
 const routeState = (path: string) => ({
   activeTab: Object.keys(pagePaths).find((key) => pagePaths[key] === path) || Object.keys(subPagePaths).map((key) => [key, subPagePaths[key]]).find(([, url]) => url === path)?.[0] && 'hub' || 'hub',
   subPage: Object.keys(subPagePaths).find((key) => subPagePaths[key] === path) || null
@@ -803,7 +810,7 @@ export default function App() {
     try {
       const res = await fetch('/api/pay/me');
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await safeJson(res);
       if (typeof data.balance === 'number') { setServerBalance(data.balance); setBalance(Number(data.balance) || 0); }
       setPayHistory(Array.isArray(data.deposits) ? data.deposits : []);
     } catch { /* offline — keep local state */ }
@@ -825,7 +832,7 @@ export default function App() {
     payPollRef.current = setInterval(async () => {
       try {
         const res = await fetch(`/api/pay/transactions/${morderno}/refresh`, { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-        const data = await res.json();
+        const data = await safeJson(res);
         if (data.ok && Number(data.status) === 1) {
           stopPayPolling();
           localStorage.removeItem('tixhub_pay_order');
@@ -866,12 +873,12 @@ export default function App() {
     setBridgeLoading(true);
     try {
       const res = await fetch('/api/bridge/deposit-url', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-      const data = await res.json();
-      if (!res.ok || !data.url) throw new Error(data.error || 'bridge failed');
+      const data = await safeJson(res);
+      if (!res.ok || !data.url) throw new Error(sessionExpired(res, data) || 'bridge failed');
       window.location.href = data.url;
-    } catch {
+    } catch (err) {
       setBridgeLoading(false);
-      notify('ডিপোজিট পেজ খুলতে সমস্যা হয়েছে, আবার চেষ্টা করুন', 'error');
+      notify(err instanceof Error && err.message ? err.message : 'ডিপোজিট পেজ খুলতে সমস্যা হয়েছে, আবার চেষ্টা করুন', 'error');
     }
   };
 
@@ -889,8 +896,8 @@ export default function App() {
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ method: payMethod, amount: String(amt) })
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'ডিপোজিট শুরু করা যায়নি');
+      const data = await safeJson(res);
+      if (!res.ok || !data.ok) throw new Error(sessionExpired(res, data) || 'ডিপোজিট শুরু করা যায়নি');
       const order = { morderno: data.morderno, payurl: data.payurl, amount: amt, method: payMethod };
       localStorage.setItem('tixhub_pay_order', JSON.stringify(order));
       setPayOrder(order);

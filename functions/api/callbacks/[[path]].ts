@@ -1,12 +1,22 @@
 // /api/callbacks/* — payment gateway webhook (pay-in). Verifies the gateway
 // signature with the same rules as the cPanel deposit-app and credits the
 // user's D1 balance exactly once.
-import { verifyPayinCallback, applyPayinResult, type PayEnv, type D1Database } from '../../_shared/payment';
+import { verifyPayinCallback, applyPayinResult, jsonServerError, type PayEnv, type D1Database } from '../../_shared/payment';
 
 interface Env extends PayEnv { DB: D1Database }
 type PagesFunction<E> = (context: { request: Request; env: E }) => Response | Promise<Response>;
 
+// Outer catch-all: a crash must still return a non-2xx response (so the
+// gateway retries) with a readable body for the logs.
 export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
+  try {
+    return await handleCallback(request, env);
+  } catch (err) {
+    return jsonServerError(err);
+  }
+};
+
+const handleCallback = async (request: Request, env: Env): Promise<Response> => {
   const url = new URL(request.url);
   const route = url.pathname.replace('/api/callbacks', '').replace(/\/$/, '') || '/';
 

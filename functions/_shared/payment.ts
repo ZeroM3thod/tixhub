@@ -34,6 +34,24 @@ export const MAX_DEPOSIT = 50000;
 export const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 
+// Turn an unexpected server error (bad DB migration, gateway outage, …) into a
+// readable JSON response, so the app never receives a non-JSON error body that
+// crashes JSON.parse in the browser. `detail` keeps the raw message for logs.
+export const jsonServerError = (err: unknown) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  const dbNotReady = /no such table|no such column|SQLITE|D1_ERROR/i.test(msg);
+  return json(
+    {
+      ok: false,
+      error: dbNotReady
+        ? 'সার্ভারের ডাটাবেস এখনো প্রস্তুত নয় (D1 মাইগ্রেশন বাকি আছে), কিছুক্ষণ পরে আবার চেষ্টা করুন'
+        : 'সার্ভারে সাময়িক সমস্যা হয়েছে, পরে আবার চেষ্টা করুন',
+      detail: msg,
+    },
+    500,
+  );
+};
+
 // ---------------------------------------------------------------------------
 // MD5 — the gateway signs with MD5, which Web Crypto does not provide,
 // so a compact pure-JS implementation is used (UTF-8, lowercase hex).

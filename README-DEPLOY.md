@@ -55,8 +55,14 @@ success screen ───────────────►  auto-redirect t
    npx wrangler d1 migrations apply tixhub-db --remote
    ```
 
-   (or in the Cloudflare dashboard → Storage & Databases → D1 → tixhub-db →
-   Console, paste the SQL from `migrations/0004_gateway_deposits.sql` and run it.)
+   No command line? Do it in the dashboard instead:
+   Cloudflare dashboard → **Storage & Databases → D1 SQL Console** → pick
+   database `tixhub-db` → open `migrations/0004_gateway_deposits.sql`, copy its
+   whole content, paste into the console → **Run**.
+
+   ⚠️ Do not skip this step: without the migration every gateway/bridge API
+   call fails with a raw database error (the browser shows
+   “JSON.parse: unexpected character” and the deposit page won't open).
 
 2. **Deploy the project** as before (Pages build output `dist/`, functions in
    `functions/`). Deploy with `npx wrangler pages deploy dist` or connect the repo.
