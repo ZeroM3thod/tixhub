@@ -786,6 +786,18 @@ export default function App() {
   const [bridgeLoading, setBridgeLoading] = useState(false);
   const payPollRef = useRef(null);
 
+  // 15-minute time limit: a pending deposit request auto-cancels after 15 minutes.
+  const PAY_TIMEOUT_MS = 15 * 60 * 1000;
+  const PAY_TIMEOUT_MSG = 'সময় শেষ (১৫ মিনিট) — পেমেন্ট নিশ্চিত হয়নি, ডিপোজিট রিকুয়েস্ট অটো বাতিল হয়েছে। টাকা কাটা হয়ে থাকলে সাপোর্টে জানাবেন।';
+  // Old saved orders have no expiresAt — recover the start time from the
+  // morderno (format: DEP + 13-digit epoch + random hex).
+  const payOrderDeadline = (order) => {
+    if (order && typeof order.expiresAt === 'number') return order.expiresAt;
+    const ts = Number(String(order?.morderno || '').replace(/^DEP/, '').slice(0, 13));
+    return Number.isFinite(ts) && ts > 0 ? ts + PAY_TIMEOUT_MS : Date.now() + PAY_TIMEOUT_MS;
+  };
+  const [payCountdown, setPayCountdown] = useState(null);
+
   const handleUserDepositSubmit = (e) => {
     e.preventDefault();
     const amt = Number(depAmount);
@@ -852,20 +864,48 @@ export default function App() {
 
   // Entering /deposit: refresh balance, and resume a pending payment started
   // before the gateway redirect (also covers returning from deposit.tixhub.win).
+  // A saved order older than 15 minutes is auto-cancelled immediately.
   useEffect(() => {
     if (subPage !== 'pay_deposit' || !isLoggedIn) return;
     syncServerBalance();
     try {
       const saved = JSON.parse(localStorage.getItem('tixhub_pay_order') || 'null');
       if (saved?.morderno) {
-        setPayOrder(saved);
-        setPayPhase('pending');
-        pollPayStatus(saved.morderno);
+        if (payOrderDeadline(saved) <= Date.now()) {
+          localStorage.removeItem('tixhub_pay_order');
+          setPayPhase('failed');
+          setPayError(PAY_TIMEOUT_MSG);
+        } else {
+          setPayOrder(saved);
+          setPayPhase('pending');
+          pollPayStatus(saved.morderno);
+        }
       }
     } catch { /* ignore */ }
     return stopPayPolling;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subPage, isLoggedIn]);
+
+  // Pending payment countdown — after 15 minutes the request auto-cancels.
+  useEffect(() => {
+    if (payPhase !== 'pending' || !payOrder) { setPayCountdown(null); return; }
+    const deadline = payOrderDeadline(payOrder);
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setPayCountdown(left);
+      if (left <= 0) {
+        stopPayPolling();
+        localStorage.removeItem('tixhub_pay_order');
+        setPayOrder(null);
+        setPayPhase('failed');
+        setPayError(PAY_TIMEOUT_MSG);
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payPhase, payOrder]);
 
   // Bridge: send the user to deposit.tixhub.win logged in with the same account.
   const handleDepositBridge = async () => {
@@ -898,7 +938,7 @@ export default function App() {
       });
       const data = await safeJson(res);
       if (!res.ok || !data.ok) throw new Error(sessionExpired(res, data) || 'ডিপোজিট শুরু করা যায়নি');
-      const order = { morderno: data.morderno, payurl: data.payurl, amount: amt, method: payMethod };
+      const order = { morderno: data.morderno, payurl: data.payurl, amount: amt, method: payMethod, expiresAt: Date.now() + PAY_TIMEOUT_MS };
       localStorage.setItem('tixhub_pay_order', JSON.stringify(order));
       setPayOrder(order);
       setPayPhase('pending');
@@ -2132,6 +2172,13 @@ export default function App() {
                   {payOrder.method} • ৳{Number(payOrder.amount).toLocaleString()}<br />
                   পেমেন্ট শেষ হলে ব্যালেন্স অটোমেটিক যোগ হবে। এই পেজ বন্ধ করবেন না।
                 </p>
+                {/* 15-minute time limit — the request auto-cancels when it hits 00:00 */}
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-black">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>
+                    সময় বাকি: {payCountdown === null ? '15:00' : `${String(Math.floor(payCountdown / 60)).padStart(2, '0')}:${String(payCountdown % 60).padStart(2, '0')}`}
+                  </span>
+                </div>
                 {payOrder.payurl && (
                   <a href={payOrder.payurl} target="_blank" rel="noreferrer" className="block">
                     <TicketButton variant="gold" className="w-full text-xs">
@@ -2816,7 +2863,9 @@ export default function App() {
                     iconBox: 'bg-gradient-to-br from-emerald-300 to-teal-500 text-slate-950 shadow-emerald-500/25',
                     cardBg: 'from-emerald-500/15 via-[#16213A] to-[#11192C] border-emerald-500/35 hover:border-emerald-400',
                     subColor: 'text-emerald-400',
-                    onClick: () => setSubPage('deposit')
+                    // Same as the profile/fund page deposit button: open the
+                    // cPanel deposit site logged in as this user (bridge login).
+                    onClick: handleDepositBridge
                   },
                   {
                     title: 'WITHDRAW',

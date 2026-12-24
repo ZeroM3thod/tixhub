@@ -4,7 +4,7 @@ import {
   getSessionUser, gatewayConfigStatus, formatAmount, makeOrderNo,
   createGatewayPayin, queryGatewayPayin, applyPayinResult,
   createDepositRow, getDepositRow, getUserBalance, json, jsonServerError,
-  MIN_DEPOSIT, MAX_DEPOSIT,
+  MIN_DEPOSIT, MAX_DEPOSIT, DEPOSIT_TIMEOUT_MS, DEPOSIT_TIMEOUT_MESSAGE,
   type PayEnv, type D1Database,
 } from '../../_shared/payment';
 
@@ -36,6 +36,12 @@ const handlePayRequest = async (request: Request, env: Env): Promise<Response> =
 
   // ---- GET /api/pay/me — balance + recent deposits ----
   if (request.method === 'GET' && route === '/me') {
+    // Auto-cancel this user's stale pending deposits (older than 15 minutes).
+    // A late gateway success callback can still credit them later.
+    await env.DB
+      .prepare("UPDATE deposits SET status = 'failed', updated_at = ? WHERE user_id = ? AND status = 'pending' AND created_at < ?")
+      .bind(Date.now(), user.id, Date.now() - DEPOSIT_TIMEOUT_MS)
+      .run();
     const balance = await getUserBalance(env.DB, user.id);
     const deposits = await env.DB
       .prepare('SELECT morderno, method, amount, status, orderno, source, created_at FROM deposits WHERE user_id = ? ORDER BY created_at DESC LIMIT 10')
@@ -106,8 +112,32 @@ const handlePayRequest = async (request: Request, env: Env): Promise<Response> =
     const morderno = refreshMatch[1];
     const row = await getDepositRow(env.DB, morderno);
     if (!row || row.user_id !== user.id) return json({ error: 'Transaction not found' }, 404);
+    // 15-minute time limit: pending deposits older than this auto-cancel.
+    const timedOut = Date.now() - row.created_at > DEPOSIT_TIMEOUT_MS;
     try {
       const result = await queryGatewayPayin({ orderno: row.orderno ?? undefined, morderno }, env);
+      const gwStatus = result.ok && result.data ? Number(result.data.status) : null;
+      // Gateway confirmed success — always credit, even after the 15-minute limit.
+      if (result.ok && result.data && gwStatus === 1) {
+        const applied = await applyPayinResult(env.DB, {
+          morderno,
+          orderno: typeof result.data.orderno === 'string' ? result.data.orderno : undefined,
+          status: 1,
+          amount: result.data.amount as string | number | undefined,
+          fallbackUserId: user.id,
+          source: 'web',
+        });
+        return json({ ok: true, credited: applied.credited, duplicate: applied.duplicate, status: 1, balance: applied.balance });
+      }
+      // Still pending/unconfirmed AND older than 15 minutes → auto-cancel.
+      if (timedOut) {
+        await applyPayinResult(env.DB, {
+          morderno, status: 2,
+          orderno: result.ok && result.data && typeof result.data.orderno === 'string' ? result.data.orderno : undefined,
+          fallbackUserId: user.id, source: 'web',
+        });
+        return json({ ok: true, credited: false, status: 2, timedOut: true, error: DEPOSIT_TIMEOUT_MESSAGE, balance: await getUserBalance(env.DB, user.id) });
+      }
       if (!result.ok || !result.data) {
         return json({ ok: false, error: result.error || 'গেটওয়ে স্ট্যাটাস আনা যায়নি', status: row.status, balance: await getUserBalance(env.DB, user.id) });
       }

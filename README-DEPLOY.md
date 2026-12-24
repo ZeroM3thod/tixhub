@@ -57,8 +57,11 @@ success screen ───────────────►  auto-redirect t
 
    No command line? Do it in the dashboard instead:
    Cloudflare dashboard → **Storage & Databases → D1 SQL Console** → pick
-   database `tixhub-db` → open `migrations/0004_gateway_deposits.sql`, copy its
-   whole content, paste into the console → **Run**.
+   database `tixhub-db` → run the three files from `migrations/console/` in
+   order (step1, step2, step3) — each is one statement per line, no comments,
+   and safe to run twice. Do NOT paste the whole `0004_gateway_deposits.sql`
+   in one go: the console can split it incorrectly (that produces
+   “no such table: main.bridge_tokens”).
 
    ⚠️ Do not skip this step: without the migration every gateway/bridge API
    call fails with a raw database error (the browser shows

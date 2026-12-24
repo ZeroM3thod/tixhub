@@ -31,6 +31,11 @@ export const PAY_CODES: Record<string, string> = { bKash: 'bdt_bkash', Nagad: 'b
 export const MIN_DEPOSIT = 100;
 export const MAX_DEPOSIT = 50000;
 
+// A pending deposit request auto-cancels after 15 minutes. A gateway success
+// callback that arrives later is still credited exactly once (money-safe).
+export const DEPOSIT_TIMEOUT_MS = 15 * 60 * 1000;
+export const DEPOSIT_TIMEOUT_MESSAGE = 'সময় শেষ (১৫ মিনিট) — পেমেন্ট নিশ্চিত হয়নি, ডিপোজিট রিকুয়েস্ট অটো বাতিল হয়েছে।';
+
 export const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 
